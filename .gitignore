@@ -56,3 +56,4 @@ app.*.map.json
 **/windows/runner/flutter_window.cpp.obj
 .env
 backend/.env
+.env 

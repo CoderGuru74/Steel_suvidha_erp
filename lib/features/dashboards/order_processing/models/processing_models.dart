@@ -22,6 +22,20 @@ class ProcessingWeightLine {
     this.notes = '',
   });
 
+  factory ProcessingWeightLine.fromJson(Map<String, dynamic> json) {
+    return ProcessingWeightLine(
+      id: (json['id'] ?? '').toString(),
+      productNameAndCategory:
+          (json['productNameAndCategory'] ?? json['product_name_and_category'] ?? '')
+              .toString(),
+      estimatedLabel:
+          (json['estimatedLabel'] ?? json['estimated_label'] ?? '').toString(),
+      exactWeightKg:
+          (json['exactWeightKg'] ?? json['exact_weight_kg'] ?? '').toString(),
+      notes: (json['notes'] ?? '').toString(),
+    );
+  }
+
   ProcessingWeightLine copyWith({
     String? exactWeightKg,
     String? notes,
@@ -56,6 +70,34 @@ class ProcessingOrderItem {
     required this.itemsSummary,
     required this.weightLines,
   });
+
+  factory ProcessingOrderItem.fromJson(Map<String, dynamic> json) {
+    final rawLines = json['weightLines'] ?? json['weight_lines'];
+    final lines = <ProcessingWeightLine>[];
+    if (rawLines is List) {
+      for (final item in rawLines) {
+        if (item is Map) {
+          lines.add(
+            ProcessingWeightLine.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+    }
+
+    return ProcessingOrderItem(
+      id: (json['id'] ?? '').toString(),
+      orderCode: (json['orderCode'] ?? json['order_code'] ?? '').toString(),
+      status: (json['status'] ?? 'Pending').toString(),
+      timeAgo: (json['timeAgo'] ?? json['time_ago'] ?? 'Just now').toString(),
+      customerName:
+          (json['customerName'] ?? json['customer_name'] ?? '').toString(),
+      companyName:
+          (json['companyName'] ?? json['company_name'] ?? '').toString(),
+      itemsSummary:
+          (json['itemsSummary'] ?? json['items_summary'] ?? '').toString(),
+      weightLines: lines,
+    );
+  }
 
   ProcessingOrderItem copyWith({
     String? status,

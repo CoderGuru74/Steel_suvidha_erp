@@ -34,8 +34,48 @@ class ProcessingDashboard extends StatelessWidget {
   }
 }
 
-class _ProcessingDashboardScaffold extends StatelessWidget {
+class _ProcessingDashboardScaffold extends StatefulWidget {
   const _ProcessingDashboardScaffold();
+
+  @override
+  State<_ProcessingDashboardScaffold> createState() =>
+      _ProcessingDashboardScaffoldState();
+}
+
+class _ProcessingDashboardScaffoldState
+    extends State<_ProcessingDashboardScaffold> {
+  static const double _buttonSize = 48.0;
+
+  double _nx = 0.0;
+  double _ny = 0.03;
+  bool _hasCustomPosition = false;
+  bool _isDragging = false;
+
+  Offset _resolveOffset(Size size) {
+    final maxX = (size.width - _buttonSize).clamp(0.0, double.infinity);
+    final maxY = (size.height - _buttonSize).clamp(0.0, double.infinity);
+    if (!_hasCustomPosition) {
+      return const Offset(0.0, 16.0);
+    }
+    return Offset(
+      (_nx * maxX).clamp(0.0, maxX),
+      (_ny * maxY).clamp(0.0, maxY),
+    );
+  }
+
+  void _updatePositionFromDelta(Offset delta, Size size) {
+    final maxX = (size.width - _buttonSize).clamp(0.0, double.infinity);
+    final maxY = (size.height - _buttonSize).clamp(0.0, double.infinity);
+    final current = _resolveOffset(size);
+    final nextX = (current.dx + delta.dx).clamp(0.0, maxX);
+    final nextY = (current.dy + delta.dy).clamp(0.0, maxY);
+
+    setState(() {
+      _hasCustomPosition = true;
+      _nx = maxX == 0 ? 0.0 : nextX / maxX;
+      _ny = maxY == 0 ? 0.0 : nextY / maxY;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -50,6 +90,9 @@ class _ProcessingDashboardScaffold extends StatelessWidget {
             final horizontalPad = provider.isSidebarOpen && !isMobile
                 ? 22.0
                 : (isMobile ? 14.0 : 62.0);
+            final viewportSize =
+                Size(constraints.maxWidth, constraints.maxHeight);
+            final fabOffset = _resolveOffset(viewportSize);
 
             return Stack(
               children: [
@@ -62,6 +105,7 @@ class _ProcessingDashboardScaffold extends StatelessWidget {
                         child: _ProcessingBlackSidebar(
                           onSelectOrders: () {
                             provider.backToOrdersList();
+                            provider.loadOrders();
                             provider.setSidebarOpen(false);
                           },
                           onClose: () => provider.setSidebarOpen(false),
@@ -88,7 +132,10 @@ class _ProcessingDashboardScaffold extends StatelessWidget {
                                 children: [
                                   _ProcessingHeaderBar(
                                     showLogo: !provider.isSidebarOpen,
-                                    onTitleTap: provider.backToOrdersList,
+                                    onTitleTap: () {
+                                      provider.backToOrdersList();
+                                      provider.loadOrders();
+                                    },
                                   ),
                                   const SizedBox(height: 16),
                                   if (provider.isDetailView &&
@@ -115,30 +162,32 @@ class _ProcessingDashboardScaffold extends StatelessWidget {
                   ],
                 ),
 
-                // Top-left Black Hamburger Button
+                // Movable Floating Hamburger Button
                 if (!provider.isSidebarOpen)
                   Positioned(
-                    top: 16,
-                    left: 0,
-                    child: Material(
-                      color: Colors.black,
-                      borderRadius: const BorderRadius.only(
-                        topRight: Radius.circular(14),
-                        bottomRight: Radius.circular(14),
-                      ),
-                      child: InkWell(
-                        borderRadius: const BorderRadius.only(
-                          topRight: Radius.circular(14),
-                          bottomRight: Radius.circular(14),
-                        ),
-                        onTap: provider.toggleSidebar,
-                        child: const SizedBox(
-                          width: 48,
-                          height: 48,
-                          child: Icon(
-                            Icons.menu_rounded,
-                            color: Colors.white,
-                            size: 22,
+                    left: fabOffset.dx,
+                    top: fabOffset.dy,
+                    child: GestureDetector(
+                      onPanStart: (_) => setState(() => _isDragging = true),
+                      onPanUpdate: (details) =>
+                          _updatePositionFromDelta(details.delta, viewportSize),
+                      onPanEnd: (_) => setState(() => _isDragging = false),
+                      onPanCancel: () => setState(() => _isDragging = false),
+                      child: Material(
+                        color: Colors.black,
+                        elevation: _isDragging ? 8 : 4,
+                        borderRadius: BorderRadius.circular(14),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: provider.toggleSidebar,
+                          child: const SizedBox(
+                            width: _buttonSize,
+                            height: _buttonSize,
+                            child: Icon(
+                              Icons.menu_rounded,
+                              color: Colors.white,
+                              size: 22,
+                            ),
                           ),
                         ),
                       ),
@@ -159,6 +208,7 @@ class _ProcessingDashboardScaffold extends StatelessWidget {
                           child: _ProcessingBlackSidebar(
                             onSelectOrders: () {
                               provider.backToOrdersList();
+                              provider.loadOrders();
                               provider.setSidebarOpen(false);
                             },
                             onClose: () => provider.setSidebarOpen(false),
@@ -395,16 +445,38 @@ class _OrdersQueueGridView extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 18),
-        if (orders.isEmpty)
+        if (provider.isLoading)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(36),
+            decoration: _processingCardDecoration(),
+            child: const Center(
+              child: CircularProgressIndicator(),
+            ),
+          )
+        else if (orders.isEmpty)
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(32),
             decoration: _processingCardDecoration(),
-            child: const Center(
-              child: Text(
-                'No matching orders in queue.',
-                style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
-              ),
+            child: Column(
+              children: [
+                Text(
+                  provider.errorMessage ??
+                      'No orders in processing queue yet. Create an order in the Sales Panel to see it here.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () => provider.loadOrders(),
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('Refresh Queue'),
+                ),
+              ],
             ),
           )
         else
@@ -616,15 +688,22 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
     super.dispose();
   }
 
-  void _onSubmitWeights() {
-    widget.provider.submitMeasuredWeights(
+  Future<void> _onSubmitWeights() async {
+    final ok = await widget.provider.submitMeasuredWeights(
       orderId: widget.order.id,
+      orderCode: widget.order.orderCode,
       weights: _weightControllers.map((c) => c.text).toList(),
       notes: _notesControllers.map((c) => c.text).toList(),
     );
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Measured weights saved for ${widget.order.orderCode}.'),
+        content: Text(
+          ok
+              ? 'Measured weights saved for ${widget.order.orderCode}.'
+              : (widget.provider.errorMessage ??
+                  'Failed to save measured weights.'),
+        ),
       ),
     );
   }
@@ -895,7 +974,7 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
           width: 245,
           height: 38,
           child: ElevatedButton(
-            onPressed: _onSubmitWeights,
+            onPressed: widget.provider.isSubmittingWeights ? null : _onSubmitWeights,
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF3B82F6),
               foregroundColor: Colors.white,
@@ -904,10 +983,19 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
                 borderRadius: BorderRadius.circular(8),
               ),
             ),
-            child: const Text(
-              'Submit Measured Weights',
-              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-            ),
+            child: widget.provider.isSubmittingWeights
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Text(
+                    'Submit Measured Weights',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
           ),
         ),
       ],

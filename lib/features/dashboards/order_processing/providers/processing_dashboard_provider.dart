@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../../../../core/network/erp_api_client.dart';
 import '../models/processing_models.dart';
 
 class ProcessingDashboardProvider extends ChangeNotifier {
@@ -6,115 +7,32 @@ class ProcessingDashboardProvider extends ChangeNotifier {
   String _searchQuery = '';
   int _currentPage = 1;
   bool _isSidebarOpen = false;
+  bool _isLoading = false;
+  bool _isSubmittingWeights = false;
+  String? _errorMessage;
   String? _activeDetailOrderId;
 
-  static List<ProcessingWeightLine> _defaultWeightLines() {
-    return List.generate(
-      5,
-      (i) => ProcessingWeightLine(
-        id: 'WL-${i + 1}',
-        productNameAndCategory: 'TMT Bars X 250 Bundles',
-        estimatedLabel: '2400Kg',
-      ),
-    );
-  }
+  List<ProcessingOrderItem> _orders = const [];
 
-  final List<ProcessingOrderItem> _orders = [
-    ProcessingOrderItem(
-      id: 'P-1',
-      orderCode: 'Order #SS1033',
-      status: 'In Progress',
-      timeAgo: '12 mins ago',
-      customerName: 'Ram Kishor Sharma',
-      companyName: 'Vijay metals',
-      itemsSummary: 'TMT Bars X 250 Bundles',
-      weightLines: _defaultWeightLines(),
-    ),
-    ProcessingOrderItem(
-      id: 'P-2',
-      orderCode: 'Order #SS1033',
-      status: 'In Progress',
-      timeAgo: '12 mins ago',
-      customerName: 'Ram Kishor Sharma',
-      companyName: 'Vijay metals',
-      itemsSummary: 'TMT Bars X 250 Bundles',
-      weightLines: _defaultWeightLines(),
-    ),
-    ProcessingOrderItem(
-      id: 'P-3',
-      orderCode: 'Order #SS1033',
-      status: 'In Progress',
-      timeAgo: '12 mins ago',
-      customerName: 'Ram Kishor Sharma',
-      companyName: 'Vijay metals',
-      itemsSummary: 'TMT Bars X 250 Bundles',
-      weightLines: _defaultWeightLines(),
-    ),
-    ProcessingOrderItem(
-      id: 'P-4',
-      orderCode: 'Order #SS1033',
-      status: 'Pending',
-      timeAgo: '12 mins ago',
-      customerName: 'Ram Kishor Sharma',
-      companyName: 'Vijay metals',
-      itemsSummary: 'TMT Bars X 250 Bundles',
-      weightLines: _defaultWeightLines(),
-    ),
-    ProcessingOrderItem(
-      id: 'P-5',
-      orderCode: 'Order #SS1032',
-      status: 'Pending',
-      timeAgo: '12 mins ago',
-      customerName: 'Ganesh Raj',
-      companyName: 'Ganesh metal Co.',
-      itemsSummary: 'TMT Bars X 250 Bundles',
-      weightLines: _defaultWeightLines(),
-    ),
-    ProcessingOrderItem(
-      id: 'P-6',
-      orderCode: 'Order #SS1033',
-      status: 'In Progress',
-      timeAgo: '12 mins ago',
-      customerName: 'Ram Kishor Sharma',
-      companyName: 'Vijay metals',
-      itemsSummary: 'TMT Bars X 250 Bundles',
-      weightLines: _defaultWeightLines(),
-    ),
-    ProcessingOrderItem(
-      id: 'P-7',
-      orderCode: 'Order #SS1034',
-      status: 'Pending',
-      timeAgo: '18 mins ago',
-      customerName: 'A. B. Sinha',
-      companyName: 'A.B. Construction Pvt. Ltd',
-      itemsSummary: 'TMT Bars X 250 Bundles',
-      weightLines: _defaultWeightLines(),
-    ),
-    ProcessingOrderItem(
-      id: 'P-8',
-      orderCode: 'Order #SS1035',
-      status: 'In Progress',
-      timeAgo: '24 mins ago',
-      customerName: 'Suresh Yadav',
-      companyName: 'Patna Steel Traders',
-      itemsSummary: 'TMT Bars X 250 Bundles',
-      weightLines: _defaultWeightLines(),
-    ),
-  ];
+  ProcessingDashboardProvider() {
+    loadOrders();
+  }
 
   ProcessingOrderStatus get selectedFilter => _selectedFilter;
   String get searchQuery => _searchQuery;
   int get currentPage => _currentPage;
   bool get isSidebarOpen => _isSidebarOpen;
+  bool get isLoading => _isLoading;
+  bool get isSubmittingWeights => _isSubmittingWeights;
+  String? get errorMessage => _errorMessage;
   bool get isDetailView => _activeDetailOrderId != null;
 
   ProcessingOrderItem? get activeOrder {
     if (_activeDetailOrderId == null) return null;
-    try {
-      return _orders.firstWhere((o) => o.id == _activeDetailOrderId);
-    } catch (_) {
-      return _orders.first;
+    for (final order in _orders) {
+      if (order.id == _activeDetailOrderId) return order;
     }
+    return null;
   }
 
   List<ProcessingOrderItem> get _filteredOrders {
@@ -136,7 +54,8 @@ class ProcessingDashboardProvider extends ChangeNotifier {
     }).toList();
   }
 
-  int get totalPages => (_filteredOrders.length / 6).ceil().clamp(1, 2);
+  int get totalPages =>
+      _filteredOrders.isEmpty ? 1 : (_filteredOrders.length / 6).ceil();
 
   List<ProcessingOrderItem> get pagedOrders {
     final list = _filteredOrders;
@@ -146,6 +65,42 @@ class ProcessingDashboardProvider extends ChangeNotifier {
     final start = (_currentPage - 1) * perPage;
     final end = (start + perPage).clamp(0, list.length);
     return list.sublist(start, end);
+  }
+
+  Future<void> loadOrders({bool silent = false}) async {
+    if (!silent) {
+      _isLoading = true;
+      _errorMessage = null;
+      notifyListeners();
+    }
+
+    try {
+      final res = await ErpApiClient.instance.get('/api/processing/orders');
+      final rawOrders = res['orders'];
+      final parsed = <ProcessingOrderItem>[];
+
+      if (rawOrders is List) {
+        for (final entry in rawOrders) {
+          if (entry is Map) {
+            parsed.add(
+              ProcessingOrderItem.fromJson(Map<String, dynamic>.from(entry)),
+            );
+          }
+        }
+      }
+
+      _orders = parsed;
+      _errorMessage = null;
+      if (_activeDetailOrderId != null &&
+          !_orders.any((o) => o.id == _activeDetailOrderId)) {
+        _activeDetailOrderId = null;
+      }
+    } catch (e) {
+      _errorMessage = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
   }
 
   void toggleSidebar() {
@@ -190,29 +145,52 @@ class ProcessingDashboardProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void submitMeasuredWeights({
+  Future<bool> submitMeasuredWeights({
     required String orderId,
+    required String orderCode,
     required List<String> weights,
     required List<String> notes,
-  }) {
-    final idx = _orders.indexWhere((o) => o.id == orderId);
-    if (idx != -1) {
-      final current = _orders[idx];
-      final updatedLines = List.generate(current.weightLines.length, (i) {
-        final w = i < weights.length ? weights[i].trim() : '';
-        final n = i < notes.length ? notes[i].trim() : '';
-        return current.weightLines[i].copyWith(
-          exactWeightKg: w,
-          notes: n,
-        );
-      });
-      _orders[idx] = current.copyWith(
-        status: 'In Progress',
-        timeAgo: 'Just now',
-        weightLines: updatedLines,
-      );
-    }
-    _activeDetailOrderId = null;
+  }) async {
+    _isSubmittingWeights = true;
+    _errorMessage = null;
     notifyListeners();
+
+    try {
+      final cleanWeights = weights.map((w) => w.trim()).toList();
+      final cleanNotes = notes.map((n) => n.trim()).toList();
+
+      final res = await ErpApiClient.instance.post(
+        '/api/processing/orders/$orderId/weights',
+        {
+          'orderCode': orderCode.trim(),
+          'weights': cleanWeights,
+          'notes': cleanNotes,
+        },
+      );
+
+      final rawOrders = res['orders'];
+      if (rawOrders is List) {
+        _orders = rawOrders
+            .whereType()
+            .map(
+              (m) => ProcessingOrderItem.fromJson(
+                Map<String, dynamic>.from(m),
+              ),
+            )
+            .toList();
+      } else {
+        await loadOrders(silent: true);
+      }
+
+      _activeDetailOrderId = null;
+      _errorMessage = null;
+      return true;
+    } catch (e) {
+      _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    } finally {
+      _isSubmittingWeights = false;
+      notifyListeners();
+    }
   }
 }

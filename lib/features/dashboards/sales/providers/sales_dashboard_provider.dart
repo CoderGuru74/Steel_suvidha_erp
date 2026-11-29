@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../../../../core/network/erp_api_client.dart';
 import '../models/sales_models.dart';
 
 enum SalesPanelPage {
@@ -14,7 +15,8 @@ enum SalesPanelPage {
 
 enum OrderFilterChip {
   all('All'),
-  sentToProcessing('Sent to Processing'),
+  estimateSent('Estimate Sent'),
+  inProcessing('In Processing'),
   readyForBilling('Ready for Billing');
 
   final String label;
@@ -25,65 +27,36 @@ class SalesDashboardProvider extends ChangeNotifier {
   SalesPanelPage _currentPage = SalesPanelPage.storeDashboard;
   OrderFilterChip _orderFilter = OrderFilterChip.all;
   bool _isSidebarOpen = false;
+  bool _isLoading = false;
+  String? _errorMessage;
 
   String _customerSearch = '';
   String _orderSearch = '';
   int _customerPage = 1;
   int _orderPage = 1;
 
-  int _todaysOrdersCount = 15;
-  int _ordersInProcessingCount = 5;
-  int _pendingEstimatesCount = 4;
+  int _todaysOrdersCount = 0;
+  int _ordersInProcessingCount = 0;
+  int _pendingEstimatesCount = 0;
 
-  final List<SalesOrderRecord> _orders = List.generate(
-    16,
-    (index) {
-      final statusCycle = [
-        'In Processing',
-        'Estimate Shared',
-        'In Processing',
-        'Ready for Billing',
-      ];
-      return SalesOrderRecord(
-        id: 'ORD-${index + 1}',
-        orderCode: 'Order #SS102',
-        customerName: 'A. B. Construction Pvt. Ltd',
-        contactPerson: index == 0 ? 'Abhay Sharma' : 'A. B. Sinha',
-        phone: index == 0 ? '+91 9432809981' : '9999999999',
-        gstin: index == 0 ? '2194714019249' : '1223094802759',
-        itemsSummary: '12mm FE500D TMT Bar',
-        orderDate: '12/05/2026',
-        statusLabel: statusCycle[index % statusCycle.length],
-        lineItems: const [
-          SalesOrderItem(name: '12mm FE500D TMT Bar', qty: 1, rate: 55),
-          SalesOrderItem(name: '22mm FE500D TMT Bar', qty: 1, rate: 55),
-        ],
-        gstAmount: 40,
-      );
-    },
-  );
-
-  final List<SalesCustomerRecord> _customers = List.generate(
-    12,
-    (index) => SalesCustomerRecord(
-      id: 'CUS-${index + 1}',
-      companyName: 'A.B. Construction Pvt. Ltd',
-      contactPerson: 'A. B. Sinha',
-      phone: '9999999999',
-      gstin: '1223094802759',
-    ),
-  );
-
+  final List<SalesOrderRecord> _orders = [];
+  final List<SalesCustomerRecord> _customers = [];
   final List<SalesInventoryDraftItem> _draftItems = [];
-  late SalesOrderRecord _selectedInvoiceOrder;
+
+  SalesOrderRecord? _selectedInvoiceOrder;
+  SalesCustomerRecord? _selectedCustomer;
+
+  static const int _pageSize = 6;
 
   SalesDashboardProvider() {
-    _selectedInvoiceOrder = _orders.first;
+    loadOverview();
   }
 
   SalesPanelPage get currentPage => _currentPage;
   OrderFilterChip get orderFilter => _orderFilter;
   bool get isSidebarOpen => _isSidebarOpen;
+  bool get isLoading => _isLoading;
+  String? get errorMessage => _errorMessage;
 
   int get todaysOrdersCount => _todaysOrdersCount;
   int get ordersInProcessingCount => _ordersInProcessingCount;
@@ -92,28 +65,91 @@ class SalesDashboardProvider extends ChangeNotifier {
   List<SalesOrderRecord> get allOrders => List.unmodifiable(_orders);
   List<SalesCustomerRecord> get allCustomers => List.unmodifiable(_customers);
   List<SalesInventoryDraftItem> get draftItems => List.unmodifiable(_draftItems);
-  SalesOrderRecord get selectedInvoiceOrder => _selectedInvoiceOrder;
+  SalesOrderRecord? get selectedInvoiceOrder => _selectedInvoiceOrder;
+  SalesCustomerRecord? get selectedCustomer => _selectedCustomer;
 
   int get customerPage => _customerPage;
   int get orderPage => _orderPage;
+
+  Future<void> loadOverview() async {
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final data = await ErpApiClient.instance.get('/api/sales/overview');
+      final stats = data['stats'] is Map
+          ? Map<String, dynamic>.from(data['stats'] as Map)
+          : <String, dynamic>{};
+
+      _todaysOrdersCount = (stats['todaysOrders'] as num?)?.toInt() ?? 0;
+      _ordersInProcessingCount =
+          (stats['ordersInProcessing'] as num?)?.toInt() ?? 0;
+      _pendingEstimatesCount =
+          (stats['pendingEstimates'] as num?)?.toInt() ?? 0;
+
+      final rawOrders = (data['orders'] as List<dynamic>? ?? const []);
+      _orders
+        ..clear()
+        ..addAll(
+          rawOrders.whereType().map(
+                (m) => SalesOrderRecord.fromJson(Map<String, dynamic>.from(m)),
+              ),
+        );
+
+      final rawCustomers = (data['customers'] as List<dynamic>? ?? const []);
+      _customers
+        ..clear()
+        ..addAll(
+          rawCustomers.whereType().map(
+                (m) =>
+                    SalesCustomerRecord.fromJson(Map<String, dynamic>.from(m)),
+              ),
+        );
+
+      if (_selectedCustomer != null) {
+        final cMatch = _customers.where((c) => c.id == _selectedCustomer!.id);
+        _selectedCustomer =
+            cMatch.isNotEmpty ? cMatch.first : (_customers.isNotEmpty ? _customers.first : null);
+      } else if (_customers.isNotEmpty) {
+        _selectedCustomer = _customers.first;
+      }
+
+      if (_selectedInvoiceOrder != null) {
+        final oMatch =
+            _orders.where((o) => o.id == _selectedInvoiceOrder!.id);
+        _selectedInvoiceOrder =
+            oMatch.isNotEmpty ? oMatch.first : (_orders.isNotEmpty ? _orders.first : null);
+      } else if (_orders.isNotEmpty) {
+        _selectedInvoiceOrder = _orders.first;
+      }
+    } catch (e) {
+      _errorMessage = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
 
   List<SalesCustomerRecord> get pagedCustomers {
     final q = _customerSearch.trim().toLowerCase();
     final filtered = q.isEmpty
         ? _customers
         : _customers
-            .where((c) =>
-                c.companyName.toLowerCase().contains(q) ||
-                c.contactPerson.toLowerCase().contains(q) ||
-                c.phone.toLowerCase().contains(q) ||
-                c.gstin.toLowerCase().contains(q))
+            .where(
+              (c) =>
+                  c.companyName.toLowerCase().contains(q) ||
+                  c.contactPerson.toLowerCase().contains(q) ||
+                  c.phone.toLowerCase().contains(q) ||
+                  c.gstin.toLowerCase().contains(q),
+            )
             .toList();
 
-    const perPage = 9;
-    final totalPages = (filtered.length / perPage).ceil().clamp(1, 99);
+    final totalPages =
+        (filtered.length / _pageSize).ceil().clamp(1, 999);
     if (_customerPage > totalPages) _customerPage = 1;
-    final start = (_customerPage - 1) * perPage;
-    final end = (start + perPage).clamp(0, filtered.length);
+    final start = ((_customerPage - 1) * _pageSize).clamp(0, filtered.length);
+    final end = (start + _pageSize).clamp(0, filtered.length);
     return filtered.sublist(start, end);
   }
 
@@ -122,11 +158,15 @@ class SalesDashboardProvider extends ChangeNotifier {
     final count = q.isEmpty
         ? _customers.length
         : _customers
-            .where((c) =>
-                c.companyName.toLowerCase().contains(q) ||
-                c.contactPerson.toLowerCase().contains(q))
+            .where(
+              (c) =>
+                  c.companyName.toLowerCase().contains(q) ||
+                  c.contactPerson.toLowerCase().contains(q) ||
+                  c.phone.toLowerCase().contains(q) ||
+                  c.gstin.toLowerCase().contains(q),
+            )
             .length;
-    return (count / 9).ceil().clamp(1, 99);
+    return (count / _pageSize).ceil().clamp(1, 999);
   }
 
   List<SalesOrderRecord> get pagedOrders {
@@ -134,40 +174,50 @@ class SalesDashboardProvider extends ChangeNotifier {
     final filtered = _orders.where((o) {
       final matchesFilter = switch (_orderFilter) {
         OrderFilterChip.all => true,
-        OrderFilterChip.sentToProcessing =>
-          o.statusLabel.toLowerCase().contains('processing') ||
-              o.statusLabel.toLowerCase().contains('estimate'),
+        OrderFilterChip.estimateSent =>
+          o.statusLabel.toLowerCase().contains('estimate') ||
+              o.statusLabel.toLowerCase().contains('pending'),
+        OrderFilterChip.inProcessing =>
+          o.statusLabel.toLowerCase().contains('processing'),
         OrderFilterChip.readyForBilling =>
           o.statusLabel.toLowerCase().contains('billing'),
       };
       final matchesSearch = q.isEmpty ||
           o.orderCode.toLowerCase().contains(q) ||
           o.customerName.toLowerCase().contains(q) ||
+          o.contactPerson.toLowerCase().contains(q) ||
           o.itemsSummary.toLowerCase().contains(q);
       return matchesFilter && matchesSearch;
     }).toList();
 
-    const perPage = 12;
-    final totalPages = (filtered.length / perPage).ceil().clamp(1, 99);
+    final totalPages = (filtered.length / _pageSize).ceil().clamp(1, 999);
     if (_orderPage > totalPages) _orderPage = 1;
-    final start = (_orderPage - 1) * perPage;
-    final end = (start + perPage).clamp(0, filtered.length);
+    final start = ((_orderPage - 1) * _pageSize).clamp(0, filtered.length);
+    final end = (start + _pageSize).clamp(0, filtered.length);
     return filtered.sublist(start, end);
   }
 
   int get totalOrderPages {
+    final q = _orderSearch.trim().toLowerCase();
     final filteredCount = _orders.where((o) {
-      switch (_orderFilter) {
-        case OrderFilterChip.all:
-          return true;
-        case OrderFilterChip.sentToProcessing:
-          return o.statusLabel.toLowerCase().contains('processing') ||
-              o.statusLabel.toLowerCase().contains('estimate');
-        case OrderFilterChip.readyForBilling:
-          return o.statusLabel.toLowerCase().contains('billing');
-      }
+      final matchesFilter = switch (_orderFilter) {
+        OrderFilterChip.all => true,
+        OrderFilterChip.estimateSent =>
+          o.statusLabel.toLowerCase().contains('estimate') ||
+              o.statusLabel.toLowerCase().contains('pending'),
+        OrderFilterChip.inProcessing =>
+          o.statusLabel.toLowerCase().contains('processing'),
+        OrderFilterChip.readyForBilling =>
+          o.statusLabel.toLowerCase().contains('billing'),
+      };
+      final matchesSearch = q.isEmpty ||
+          o.orderCode.toLowerCase().contains(q) ||
+          o.customerName.toLowerCase().contains(q) ||
+          o.contactPerson.toLowerCase().contains(q) ||
+          o.itemsSummary.toLowerCase().contains(q);
+      return matchesFilter && matchesSearch;
     }).length;
-    return (filteredCount / 12).ceil().clamp(1, 99);
+    return (filteredCount / _pageSize).ceil().clamp(1, 999);
   }
 
   void toggleSidebar() {
@@ -182,6 +232,11 @@ class SalesDashboardProvider extends ChangeNotifier {
 
   void openPage(SalesPanelPage page) {
     _currentPage = page;
+    notifyListeners();
+  }
+
+  void selectCustomer(SalesCustomerRecord customer) {
+    _selectedCustomer = customer;
     notifyListeners();
   }
 
@@ -230,26 +285,48 @@ class SalesDashboardProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void addCustomer({
+  Future<bool> addCustomer({
     required String companyName,
     required String contactPerson,
     required String phone,
     required String gstin,
-  }) {
-    _customers.insert(
-      0,
-      SalesCustomerRecord(
-        id: 'CUS-${_customers.length + 1}',
-        companyName:
-            companyName.trim().isEmpty ? 'A.B. Construction Pvt. Ltd' : companyName.trim(),
-        contactPerson:
-            contactPerson.trim().isEmpty ? 'A. B. Sinha' : contactPerson.trim(),
-        phone: phone.trim().isEmpty ? '9999999999' : phone.trim(),
-        gstin: gstin.trim().isEmpty ? '1223094802759' : gstin.trim(),
-      ),
-    );
-    _customerPage = 1;
+  }) async {
+    if (companyName.trim().isEmpty || contactPerson.trim().isEmpty) {
+      _errorMessage = 'Company name and contact person are required';
+      notifyListeners();
+      return false;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
     notifyListeners();
+
+    try {
+      final res = await ErpApiClient.instance.post(
+        '/api/sales/customers',
+        <String, dynamic>{
+          'companyName': companyName.trim(),
+          'contactPerson': contactPerson.trim(),
+          'phone': phone.trim(),
+          'gstin': gstin.trim(),
+        },
+      );
+      if (res['customer'] is Map) {
+        final created = SalesCustomerRecord.fromJson(
+          Map<String, dynamic>.from(res['customer'] as Map),
+        );
+        _customers.insert(0, created);
+        _selectedCustomer = created;
+      }
+      _customerPage = 1;
+      return true;
+    } catch (e) {
+      _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
   }
 
   void addDraftInventoryItem(SalesInventoryDraftItem item) {
@@ -257,51 +334,110 @@ class SalesDashboardProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void createOrderFromDraftAndOpenInvoice() {
-    final items = _draftItems.isNotEmpty
-        ? _draftItems
-            .map(
-              (d) => SalesOrderItem(
-                name: d.displayName,
-                qty: d.parsedQty,
-                rate: d.parsedRate,
-              ),
-            )
-            .toList()
-        : _selectedInvoiceOrder.lineItems;
-
-    final newOrder = SalesOrderRecord(
-      id: 'ORD-${_orders.length + 1}',
-      orderCode: 'Order #SS${103 + _orders.length}',
-      customerName: 'A.B. Construction Pvt. Ltd',
-      contactPerson: 'Abhay Sharma',
-      phone: '+91 9432809981',
-      gstin: '2194714019249',
-      itemsSummary: items.first.name,
-      orderDate: '12/05/2026',
-      statusLabel: 'Estimate Shared',
-      lineItems: items,
-      gstAmount: 40,
-    );
-
-    _orders.insert(0, newOrder);
-    _selectedInvoiceOrder = newOrder;
-    _todaysOrdersCount += 1;
-    _pendingEstimatesCount += 1;
-    _draftItems.clear();
-    _currentPage = SalesPanelPage.orderInvoice;
+  void removeDraftInventoryItem(String id) {
+    _draftItems.removeWhere((item) => item.id == id);
     notifyListeners();
   }
 
-  void sendSelectedOrderToProcessing() {
-    final idx = _orders.indexWhere((o) => o.id == _selectedInvoiceOrder.id);
-    final updated = _selectedInvoiceOrder.copyWith(statusLabel: 'In Processing');
-    if (idx != -1) {
-      _orders[idx] = updated;
+  Future<bool> createOrderFromDraftAndOpenInvoice({
+    SalesCustomerRecord? customer,
+  }) async {
+    if (_draftItems.isEmpty) {
+      _errorMessage = 'Add at least one item before creating an estimate';
+      notifyListeners();
+      return false;
     }
-    _selectedInvoiceOrder = updated;
-    _ordersInProcessingCount += 1;
-    _currentPage = SalesPanelPage.orderDetails;
+
+    final targetCustomer = customer ??
+        _selectedCustomer ??
+        (_customers.isNotEmpty ? _customers.first : null);
+
+    if (targetCustomer == null) {
+      _errorMessage = 'Add or select a customer before creating an order';
+      notifyListeners();
+      return false;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
     notifyListeners();
+
+    try {
+      final payload = <String, dynamic>{
+        'customerId': int.tryParse(targetCustomer.id),
+        'customerName': targetCustomer.companyName,
+        'contactPerson': targetCustomer.contactPerson,
+        'phone': targetCustomer.phone,
+        'gstin': targetCustomer.gstin,
+        'statusLabel': 'Estimate Sent',
+        'items': _draftItems
+            .map(
+              (d) => <String, dynamic>{
+                'productType': d.productType,
+                'brand': d.brand,
+                'specification': d.specification,
+                'grade': d.grade,
+                'length': d.length,
+                'qty': d.parsedQty,
+                'rate': d.parsedRate,
+              },
+            )
+            .toList(),
+      };
+
+      final res = await ErpApiClient.instance.post('/api/sales/orders', payload);
+      if (res['order'] is Map) {
+        final createdOrder = SalesOrderRecord.fromJson(
+          Map<String, dynamic>.from(res['order'] as Map),
+        );
+        _orders.insert(0, createdOrder);
+        _selectedInvoiceOrder = createdOrder;
+        _draftItems.clear();
+        _currentPage = SalesPanelPage.orderInvoice;
+      }
+      await loadOverview();
+      return true;
+    } catch (e) {
+      _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> sendSelectedOrderToProcessing() async {
+    final current = _selectedInvoiceOrder;
+    if (current == null || current.id.isEmpty) return false;
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final res = await ErpApiClient.instance.patch(
+        '/api/sales/orders/${Uri.encodeComponent(current.id)}/status',
+        <String, dynamic>{'statusLabel': 'In Processing'},
+      );
+      if (res['order'] is Map) {
+        final updated = SalesOrderRecord.fromJson(
+          Map<String, dynamic>.from(res['order'] as Map),
+        );
+        final idx = _orders.indexWhere((o) => o.id == updated.id);
+        if (idx != -1) {
+          _orders[idx] = updated;
+        }
+        _selectedInvoiceOrder = updated;
+      }
+      _currentPage = SalesPanelPage.orderDetails;
+      await loadOverview();
+      return true;
+    } catch (e) {
+      _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
   }
 }

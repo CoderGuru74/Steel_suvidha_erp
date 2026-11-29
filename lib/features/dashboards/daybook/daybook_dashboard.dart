@@ -3,239 +3,8 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/utils/responsive.dart';
-
-enum _DaybookSubPage {
-  overview('Overview'),
-  deletion('Daybook Deletion');
-
-  final String label;
-  const _DaybookSubPage(this.label);
-}
-
-enum _DaybookDangerAction {
-  deleteDaybook('Delete Daybook'),
-  clearDaybookHistory('Clear daybook History');
-
-  final String buttonLabel;
-  const _DaybookDangerAction(this.buttonLabel);
-}
-
-class _DaybookLineEntry {
-  final String itemLabel;
-  final String qtyLabel;
-
-  const _DaybookLineEntry({
-    required this.itemLabel,
-    required this.qtyLabel,
-  });
-}
-
-class _DaybookOrderEntry {
-  final String id;
-  final String companyName;
-  final String orderCode;
-  final String statusLabel;
-  final List<_DaybookLineEntry> lines;
-  final String customerName;
-  final String phone;
-  final String referenceCode;
-  final String amountLabel;
-  final String timestampLabel;
-
-  const _DaybookOrderEntry({
-    required this.id,
-    required this.companyName,
-    required this.orderCode,
-    required this.statusLabel,
-    required this.lines,
-    required this.customerName,
-    required this.phone,
-    required this.referenceCode,
-    required this.amountLabel,
-    required this.timestampLabel,
-  });
-}
-
-class _DaybookController extends ChangeNotifier {
-  _DaybookSubPage _currentPage = _DaybookSubPage.overview;
-  bool _isSidebarOpen = false;
-
-  String _totalSalesFormatted = '₹2,45,938';
-  int _ordersInItems = 35;
-  int _ordersInTonns = 410;
-  String _cashSalesTopFormatted = '₹ 45,938';
-  String _cashSalesBottomFormatted = '₹ 2,00,000';
-
-  String? _dateFrom;
-  String? _dateTo;
-  String? _deletionDateFrom;
-  String? _deletionDateTo;
-  String _searchQuery = '';
-
-  final List<String> _availableDates = const [
-    'Sep 21, 2026',
-    'Sep 20, 2026',
-    'Sep 19, 2026',
-    'Sep 18, 2026',
-  ];
-
-  final List<_DaybookOrderEntry> _orders = [
-    const _DaybookOrderEntry(
-      id: 'DB-1',
-      companyName: 'Vijay Metals',
-      orderCode: '#S51030',
-      statusLabel: 'Paid/Billed',
-      lines: [
-        _DaybookLineEntry(itemLabel: 'TMT 12FE500D', qtyLabel: '12pcs'),
-        _DaybookLineEntry(itemLabel: 'TMT 12FE500D', qtyLabel: '12pcs'),
-        _DaybookLineEntry(itemLabel: 'TMT 12FE500D', qtyLabel: '12pcs'),
-      ],
-      customerName: 'Vijay Raj',
-      phone: '+91 7223945264',
-      referenceCode: '1232481698147',
-      amountLabel: '₹ 1259.55',
-      timestampLabel: 'September 21,2026 | 12:34',
-    ),
-    const _DaybookOrderEntry(
-      id: 'DB-2',
-      companyName: 'Vijay Metals',
-      orderCode: '#S51030',
-      statusLabel: 'Paid/Billed',
-      lines: [
-        _DaybookLineEntry(itemLabel: 'TMT 12FE500D', qtyLabel: '12pcs'),
-        _DaybookLineEntry(itemLabel: 'TMT 12FE500D', qtyLabel: '12pcs'),
-        _DaybookLineEntry(itemLabel: 'TMT 12FE500D', qtyLabel: '12pcs'),
-      ],
-      customerName: 'Vijay Raj',
-      phone: '+91 7223945264',
-      referenceCode: '1232481698147',
-      amountLabel: '₹ 1259.55',
-      timestampLabel: 'September 21,2026 | 12:34',
-    ),
-    const _DaybookOrderEntry(
-      id: 'DB-3',
-      companyName: 'Vijay Metals',
-      orderCode: '#S51030',
-      statusLabel: 'Paid/Billed',
-      lines: [
-        _DaybookLineEntry(itemLabel: 'TMT 12FE500D', qtyLabel: '12pcs'),
-        _DaybookLineEntry(itemLabel: 'TMT 12FE500D', qtyLabel: '12pcs'),
-        _DaybookLineEntry(itemLabel: 'TMT 12FE500D', qtyLabel: '12pcs'),
-      ],
-      customerName: 'Vijay Raj',
-      phone: '+91 7223945264',
-      referenceCode: '1232481698147',
-      amountLabel: '₹ 1259.55',
-      timestampLabel: 'September 21,2026 | 12:34',
-    ),
-    const _DaybookOrderEntry(
-      id: 'DB-4',
-      companyName: 'Ganesh Metal Co.',
-      orderCode: '#S51031',
-      statusLabel: 'Paid/Billed',
-      lines: [
-        _DaybookLineEntry(itemLabel: 'TMT 16FE500D', qtyLabel: '20pcs'),
-        _DaybookLineEntry(itemLabel: 'TMT 12FE500D', qtyLabel: '15pcs'),
-        _DaybookLineEntry(itemLabel: 'TMT 10FE500D', qtyLabel: '10pcs'),
-      ],
-      customerName: 'Ganesh Raj',
-      phone: '+91 9835011223',
-      referenceCode: '1232481698188',
-      amountLabel: '₹ 4820.00',
-      timestampLabel: 'September 21,2026 | 13:10',
-    ),
-  ];
-
-  _DaybookSubPage get currentPage => _currentPage;
-  bool get isSidebarOpen => _isSidebarOpen;
-  String get totalSalesFormatted => _totalSalesFormatted;
-  int get ordersInItems => _ordersInItems;
-  int get ordersInTonns => _ordersInTonns;
-  String get cashSalesTopFormatted => _cashSalesTopFormatted;
-  String get cashSalesBottomFormatted => _cashSalesBottomFormatted;
-  String? get dateFrom => _dateFrom;
-  String? get dateTo => _dateTo;
-  String? get deletionDateFrom => _deletionDateFrom;
-  String? get deletionDateTo => _deletionDateTo;
-  List<String> get availableDates => _availableDates;
-
-  List<_DaybookOrderEntry> get filteredOrders {
-    final q = _searchQuery.trim().toLowerCase();
-    if (q.isEmpty) return _orders;
-    return _orders.where((o) {
-      return o.companyName.toLowerCase().contains(q) ||
-          o.orderCode.toLowerCase().contains(q) ||
-          o.customerName.toLowerCase().contains(q) ||
-          o.phone.toLowerCase().contains(q) ||
-          o.referenceCode.toLowerCase().contains(q) ||
-          o.lines.any((l) => l.itemLabel.toLowerCase().contains(q));
-    }).toList();
-  }
-
-  void toggleSidebar() {
-    _isSidebarOpen = !_isSidebarOpen;
-    notifyListeners();
-  }
-
-  void setSidebarOpen(bool open) {
-    _isSidebarOpen = open;
-    notifyListeners();
-  }
-
-  void openPage(_DaybookSubPage page) {
-    _currentPage = page;
-    notifyListeners();
-  }
-
-  void setDateFrom(String? value) {
-    _dateFrom = value;
-    notifyListeners();
-  }
-
-  void setDateTo(String? value) {
-    _dateTo = value;
-    notifyListeners();
-  }
-
-  void setDeletionDateFrom(String? value) {
-    _deletionDateFrom = value;
-    notifyListeners();
-  }
-
-  void setDeletionDateTo(String? value) {
-    _deletionDateTo = value;
-    notifyListeners();
-  }
-
-  void setSearchQuery(String query) {
-    _searchQuery = query;
-    notifyListeners();
-  }
-
-  bool confirmDangerAction({
-    required _DaybookDangerAction action,
-    required String password,
-  }) {
-    if (password.trim().isEmpty) return false;
-
-    if (action == _DaybookDangerAction.deleteDaybook) {
-      if (_orders.isNotEmpty) {
-        _orders.removeAt(0);
-      }
-      _ordersInItems = (_ordersInItems - 1).clamp(0, 999999);
-    } else if (action == _DaybookDangerAction.clearDaybookHistory) {
-      _orders.clear();
-      _totalSalesFormatted = '₹0';
-      _ordersInItems = 0;
-      _ordersInTonns = 0;
-      _cashSalesTopFormatted = '₹ 0';
-      _cashSalesBottomFormatted = '₹ 0';
-    }
-
-    notifyListeners();
-    return true;
-  }
-}
+import 'models/daybook_models.dart';
+import 'providers/daybook_management_provider.dart';
 
 class DaybookManagementDashboard extends DaybookDashboard {
   const DaybookManagementDashboard({
@@ -252,7 +21,7 @@ class DaybookDashboard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ChangeNotifierProvider(
-      create: (_) => _DaybookController(),
+      create: (_) => DaybookManagementProvider(),
       child: const _DaybookDashboardScaffold(),
     );
   }
@@ -263,7 +32,7 @@ class _DaybookDashboardScaffold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final controller = context.watch<_DaybookController>();
+    final controller = context.watch<DaybookManagementProvider>();
     final bool isMobile = Responsive.isMobile(context);
 
     return Scaffold(
@@ -309,12 +78,14 @@ class _DaybookDashboardScaffold extends StatelessWidget {
                             children: [
                               _DaybookTopHeader(
                                 showLogo: !controller.isSidebarOpen,
-                                onTitleTap: () => controller
-                                    .openPage(_DaybookSubPage.overview),
+                                onTitleTap: () {
+                                  controller.openPage(DaybookSubPage.overview);
+                                  controller.loadDaybook();
+                                },
                               ),
                               const SizedBox(height: 12),
                               if (controller.currentPage ==
-                                  _DaybookSubPage.overview)
+                                  DaybookSubPage.overview)
                                 _DaybookOverviewBody(
                                   controller: controller,
                                   isMobile: isMobile,
@@ -336,7 +107,6 @@ class _DaybookDashboardScaffold extends StatelessWidget {
                   ],
                 ),
 
-                // Top-left Black Hamburger Button
                 if (!controller.isSidebarOpen)
                   Positioned(
                     top: 12,
@@ -366,7 +136,6 @@ class _DaybookDashboardScaffold extends StatelessWidget {
                     ),
                   ),
 
-                // Mobile Drawer
                 if (controller.isSidebarOpen && isMobile)
                   Positioned.fill(
                     child: GestureDetector(
@@ -470,8 +239,8 @@ class _DaybookTopHeader extends StatelessWidget {
 }
 
 class _DaybookBlackSidebar extends StatelessWidget {
-  final _DaybookSubPage currentPage;
-  final ValueChanged<_DaybookSubPage> onSelectPage;
+  final DaybookSubPage currentPage;
+  final ValueChanged<DaybookSubPage> onSelectPage;
   final VoidCallback onClose;
 
   const _DaybookBlackSidebar({
@@ -517,7 +286,7 @@ class _DaybookBlackSidebar extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 24),
-          for (final p in _DaybookSubPage.values)
+          for (final p in DaybookSubPage.values)
             Padding(
               padding: const EdgeInsets.only(bottom: 14),
               child: InkWell(
@@ -525,7 +294,7 @@ class _DaybookBlackSidebar extends StatelessWidget {
                 child: Row(
                   children: [
                     Icon(
-                      p == _DaybookSubPage.overview
+                      p == DaybookSubPage.overview
                           ? Icons.menu_book_outlined
                           : Icons.delete_sweep_outlined,
                       size: 18,
@@ -572,11 +341,8 @@ class _DaybookBlackSidebar extends StatelessWidget {
   }
 }
 
-/// ---------------------------------------------------------------------------
-/// 1. DAYBOOK OVERVIEW
-/// ---------------------------------------------------------------------------
 class _DaybookOverviewBody extends StatelessWidget {
-  final _DaybookController controller;
+  final DaybookManagementProvider controller;
   final bool isMobile;
   final double bodyHeight;
 
@@ -586,9 +352,113 @@ class _DaybookOverviewBody extends StatelessWidget {
     required this.bodyHeight,
   });
 
-  void _triggerAction(BuildContext context, String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
+  Future<void> _showExportPreviewDialog(
+    BuildContext context, {
+    required String title,
+    required String content,
+    required String formatBadge,
+  }) async {
+    await controller.copyReportToClipboard(content);
+    if (!context.mounted) return;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+            ),
+            Chip(
+              label: Text(formatBadge, style: const TextStyle(fontSize: 11)),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              content,
+              style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openExternalDbDialog(BuildContext context) async {
+    final hostCtrl = TextEditingController();
+    final dbCtrl = TextEditingController();
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text(
+          'Export to External DB',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: hostCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Target DB Host / URI',
+                hintText: 'db.example.com:5432',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: dbCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Database Name',
+                hintText: 'daybook_archive',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final ok = await controller.exportToExternalDatabase(
+                targetHost: hostCtrl.text,
+                targetDatabase: dbCtrl.text,
+              );
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    ok
+                        ? 'Daybook exported to external database.'
+                        : (controller.errorMessage ??
+                            'External DB export endpoint not configured.'),
+                  ),
+                ),
+              );
+            },
+            child: const Text('Export'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -632,6 +502,7 @@ class _DaybookOverviewBody extends StatelessWidget {
   }
 
   Widget _cashKpiCard({
+    required String label,
     required String value,
   }) {
     return Container(
@@ -641,11 +512,11 @@ class _DaybookOverviewBody extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Text(
-            'Today’s Sales\n(in Cash)',
+          Text(
+            label,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
+            style: const TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,
               color: AppColors.textPrimary,
@@ -711,22 +582,22 @@ class _DaybookOverviewBody extends StatelessWidget {
       children: [
         Expanded(
           child: _topKpiCard(
-            title: 'Today’s\nTotal Sales',
+            title: 'Total\nSales',
             value: controller.totalSalesFormatted,
           ),
         ),
         const SizedBox(width: 10),
         Expanded(
           child: _topKpiCard(
-            title: 'Today’s Orders\n(in items)',
+            title: 'Orders\n(in items)',
             value: '${controller.ordersInItems}',
           ),
         ),
         const SizedBox(width: 10),
         Expanded(
           child: _topKpiCard(
-            title: 'Today’s Orders\n(in tonns)',
-            value: '${controller.ordersInTonns}',
+            title: 'Orders\n(in tonns)',
+            value: controller.ordersInTonnsFormatted,
           ),
         ),
       ],
@@ -756,7 +627,12 @@ class _DaybookOverviewBody extends StatelessWidget {
             color: AppColors.textPrimary,
           ),
           label: 'Print Daybook',
-          onTap: () => _triggerAction(context, 'Printing Daybook report...'),
+          onTap: () => _showExportPreviewDialog(
+            context,
+            title: 'Print Daybook (Copied to Clipboard)',
+            content: controller.buildPlainTextReport(),
+            formatBadge: 'PRINT / TEXT',
+          ),
         ),
         const SizedBox(height: 8),
         _exportActionButton(
@@ -766,8 +642,7 @@ class _DaybookOverviewBody extends StatelessWidget {
             color: Color(0xFF2563EB),
           ),
           label: 'Export to External DB',
-          onTap: () =>
-              _triggerAction(context, 'Exporting Daybook to External DB...'),
+          onTap: () => _openExternalDbDialog(context),
         ),
         const SizedBox(height: 8),
         _exportActionButton(
@@ -777,7 +652,12 @@ class _DaybookOverviewBody extends StatelessWidget {
             color: Color(0xFFDC2626),
           ),
           label: 'Export in .PDF',
-          onTap: () => _triggerAction(context, 'Exporting Daybook as .PDF...'),
+          onTap: () => _showExportPreviewDialog(
+            context,
+            title: 'Daybook PDF Payload (Copied to Clipboard)',
+            content: controller.buildPdfDocumentText(),
+            formatBadge: '.PDF',
+          ),
         ),
         const SizedBox(height: 8),
         _exportActionButton(
@@ -787,7 +667,12 @@ class _DaybookOverviewBody extends StatelessWidget {
             color: Color(0xFF15803D),
           ),
           label: 'Export in .xlsx',
-          onTap: () => _triggerAction(context, 'Exporting Daybook as .xlsx...'),
+          onTap: () => _showExportPreviewDialog(
+            context,
+            title: 'Daybook Spreadsheet XML (Copied to Clipboard)',
+            content: controller.buildSpreadsheetXml(),
+            formatBadge: '.XLSX',
+          ),
         ),
       ],
     );
@@ -795,12 +680,18 @@ class _DaybookOverviewBody extends StatelessWidget {
     final lowerMiddleCashAndDelete = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _cashKpiCard(value: controller.cashSalesTopFormatted),
+        _cashKpiCard(
+          label: 'Cash\nReceived',
+          value: controller.cashSalesTopFormatted,
+        ),
         const SizedBox(height: 10),
-        _cashKpiCard(value: controller.cashSalesBottomFormatted),
+        _cashKpiCard(
+          label: 'Sales\nReceivable',
+          value: controller.cashSalesBottomFormatted,
+        ),
         const SizedBox(height: 10),
         InkWell(
-          onTap: () => controller.openPage(_DaybookSubPage.deletion),
+          onTap: () => controller.openPage(DaybookSubPage.deletion),
           borderRadius: BorderRadius.circular(14),
           child: Container(
             height: 76,
@@ -860,15 +751,33 @@ class _DaybookOverviewBody extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 12),
-        if (orders.isEmpty)
+        if (controller.isLoading)
+          Container(
+            padding: const EdgeInsets.all(28),
+            decoration: _daybookCardDecoration(),
+            child: const Center(child: CircularProgressIndicator()),
+          )
+        else if (orders.isEmpty)
           Container(
             padding: const EdgeInsets.all(24),
             decoration: _daybookCardDecoration(),
-            child: const Center(
-              child: Text(
-                'No daybook orders found.',
-                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-              ),
+            child: Column(
+              children: [
+                Text(
+                  controller.errorMessage ?? 'No daybook entries in database yet.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: () => controller.loadDaybook(),
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('Refresh Daybook'),
+                ),
+              ],
             ),
           )
         else
@@ -927,7 +836,7 @@ class _DaybookOverviewBody extends StatelessWidget {
 }
 
 class _DaybookOrderSummaryCard extends StatelessWidget {
-  final _DaybookOrderEntry order;
+  final DaybookOrderEntry order;
 
   const _DaybookOrderSummaryCard({required this.order});
 
@@ -950,14 +859,19 @@ class _DaybookOrderSummaryCard extends StatelessWidget {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          order.companyName,
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.textPrimary,
+                        Expanded(
+                          child: Text(
+                            order.companyName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textPrimary,
+                            ),
                           ),
                         ),
+                        const SizedBox(width: 6),
                         Text(
                           order.orderCode,
                           style: const TextStyle(
@@ -966,6 +880,7 @@ class _DaybookOrderSummaryCard extends StatelessWidget {
                             color: AppColors.textPrimary,
                           ),
                         ),
+                        const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
@@ -991,20 +906,25 @@ class _DaybookOrderSummaryCard extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            for (final line in order.lines)
-                              Text(
-                                '${line.itemLabel}    ${line.qtyLabel}',
-                                style: const TextStyle(
-                                  fontSize: 10.5,
-                                  color: AppColors.textPrimary,
-                                  height: 1.35,
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (final line in order.lines)
+                                Text(
+                                  '${line.itemLabel}    ${line.qtyLabel}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    color: AppColors.textPrimary,
+                                    height: 1.35,
+                                  ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
+                        const SizedBox(width: 8),
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
@@ -1017,22 +937,24 @@ class _DaybookOrderSummaryCard extends StatelessWidget {
                                 height: 1.3,
                               ),
                             ),
-                            Text(
-                              order.phone,
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: AppColors.textPrimary,
-                                height: 1.3,
+                            if (order.phone.isNotEmpty)
+                              Text(
+                                order.phone,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  color: AppColors.textPrimary,
+                                  height: 1.3,
+                                ),
                               ),
-                            ),
-                            Text(
-                              order.referenceCode,
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: AppColors.textPrimary,
-                                height: 1.3,
+                            if (order.referenceCode.isNotEmpty)
+                              Text(
+                                order.referenceCode,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  color: AppColors.textPrimary,
+                                  height: 1.3,
+                                ),
                               ),
-                            ),
                             Text(
                               order.amountLabel,
                               style: const TextStyle(
@@ -1046,15 +968,17 @@ class _DaybookOrderSummaryCard extends StatelessWidget {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      order.timestampLabel,
-                      style: const TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
+                    if (order.timestampLabel.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        order.timestampLabel,
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textPrimary,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
@@ -1066,11 +990,8 @@ class _DaybookOrderSummaryCard extends StatelessWidget {
   }
 }
 
-/// ---------------------------------------------------------------------------
-/// 2. DAYBOOK DELETION & DANGER ZONE + MODAL
-/// ---------------------------------------------------------------------------
 class _DaybookDeletionBody extends StatelessWidget {
-  final _DaybookController controller;
+  final DaybookManagementProvider controller;
   final bool isMobile;
   final double bodyHeight;
 
@@ -1080,7 +1001,7 @@ class _DaybookDeletionBody extends StatelessWidget {
     required this.bodyHeight,
   });
 
-  void _openConfirmDialog(BuildContext context, _DaybookDangerAction action) {
+  void _openConfirmDialog(BuildContext context, DaybookDangerAction action) {
     final passwordCtrl = TextEditingController();
     String? errorText;
 
@@ -1140,7 +1061,7 @@ class _DaybookDeletionBody extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
                 SizedBox(
-                  height: 36,
+                  height: 54,
                   child: TextField(
                     controller: passwordCtrl,
                     obscureText: true,
@@ -1177,24 +1098,30 @@ class _DaybookDeletionBody extends StatelessWidget {
                       child: SizedBox(
                         height: 34,
                         child: ElevatedButton(
-                          onPressed: () {
-                            final ok = controller.confirmDangerAction(
-                              action: action,
-                              password: passwordCtrl.text,
-                            );
-                            if (!ok) {
-                              setModalState(() {
-                                errorText = 'Please enter admin password';
-                              });
-                              return;
-                            }
-                            Navigator.pop(ctx);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('${action.buttonLabel} completed.'),
-                              ),
-                            );
-                          },
+                          onPressed: controller.isBusyAction
+                              ? null
+                              : () async {
+                                  final ok = await controller.confirmDangerAction(
+                                    action: action,
+                                    password: passwordCtrl.text,
+                                  );
+                                  if (!ctx.mounted || !context.mounted) return;
+                                  if (!ok) {
+                                    setModalState(() {
+                                      errorText = controller.errorMessage ??
+                                          'Please enter admin password';
+                                    });
+                                    return;
+                                  }
+                                  Navigator.pop(ctx);
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        '${action.buttonLabel} completed in database.',
+                                      ),
+                                    ),
+                                  );
+                                },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFFDF3B47),
                             foregroundColor: Colors.white,
@@ -1312,14 +1239,14 @@ class _DaybookDeletionBody extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 22),
-          for (int i = 0; i < _DaybookDangerAction.values.length; i++) ...[
+          for (int i = 0; i < DaybookDangerAction.values.length; i++) ...[
             if (i > 0) const SizedBox(height: 14),
             SizedBox(
               width: double.infinity,
               height: 44,
               child: ElevatedButton(
                 onPressed: () =>
-                    _openConfirmDialog(context, _DaybookDangerAction.values[i]),
+                    _openConfirmDialog(context, DaybookDangerAction.values[i]),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFDF3B47),
                   foregroundColor: Colors.white,
@@ -1329,7 +1256,7 @@ class _DaybookDeletionBody extends StatelessWidget {
                   ),
                 ),
                 child: Text(
-                  _DaybookDangerAction.values[i].buttonLabel,
+                  DaybookDangerAction.values[i].buttonLabel,
                   style: const TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
@@ -1369,9 +1296,6 @@ class _DaybookDeletionBody extends StatelessWidget {
   }
 }
 
-/// ---------------------------------------------------------------------------
-/// SHARED DAYBOOK WIDGETS
-/// ---------------------------------------------------------------------------
 BoxDecoration _daybookCardDecoration({double radius = 16}) {
   return BoxDecoration(
     color: const Color(0xFFFAFAFA),
@@ -1402,6 +1326,7 @@ class _DateSelectField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final safeValue = items.contains(value) ? value : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1426,11 +1351,11 @@ class _DateSelectField extends StatelessWidget {
           ),
           child: DropdownButtonHideUnderline(
             child: DropdownButton<String>(
-              value: value,
+              value: safeValue,
               isExpanded: true,
-              hint: const Text(
-                'Select Date',
-                style: TextStyle(
+              hint: Text(
+                items.isEmpty ? 'No dates in DB' : 'Select Date',
+                style: const TextStyle(
                   fontSize: 11.5,
                   color: Color(0xFF94A3B8),
                 ),

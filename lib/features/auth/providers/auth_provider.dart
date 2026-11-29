@@ -28,14 +28,19 @@ class ErpUser {
     String fallbackStoreName = 'Steel Suvidha',
     String fallbackRolePin = '1234',
   }) {
+    final rawId = json['id'];
+    final parsedId = rawId is num
+        ? rawId.toInt()
+        : int.tryParse(rawId?.toString() ?? '') ?? 0;
+
     final rawStore =
         (json['store_name'] ?? json['storeName'] ?? '').toString().trim();
     final rawPin =
         (json['role_pin'] ?? json['rolePin'] ?? '').toString().trim();
 
     return ErpUser(
-      id: (json['id'] as num?)?.toInt() ?? 0,
-      fullName: (json['full_name'] ?? '').toString(),
+      id: parsedId,
+      fullName: (json['full_name'] ?? json['fullName'] ?? '').toString(),
       email: (json['email'] ?? '').toString(),
       phone: (json['phone'] ?? '').toString(),
       role: (json['role'] ?? 'Admin').toString(),
@@ -98,6 +103,12 @@ class AuthProvider extends ChangeNotifier {
   Future<bool> saveStoreSetup({
     required String storeName,
     required String rolePin,
+    String businessCategory = '',
+    String gstin = '',
+    String pan = '',
+    String contactPhone = '',
+    String cityStatePin = '',
+    String address = '',
   }) async {
     _isLoading = true;
     _errorMessage = null;
@@ -112,6 +123,12 @@ class AuthProvider extends ChangeNotifier {
         <String, dynamic>{
           'storeName': cleanStore,
           'rolePin': cleanPin,
+          'businessCategory': businessCategory.trim(),
+          'gstin': gstin.trim(),
+          'pan': pan.trim(),
+          'contactPhone': contactPhone.trim(),
+          'cityStatePin': cityStatePin.trim(),
+          'address': address.trim(),
         },
       );
       _currentUser = ErpUser.fromJson(
@@ -136,6 +153,15 @@ class AuthProvider extends ChangeNotifier {
     if (raw.isEmpty) return _selectedRole;
     final dotIndex = raw.lastIndexOf('.');
     return dotIndex != -1 ? raw.substring(dotIndex + 1) : raw;
+  }
+
+  String _normalizeRegistrationRole(Object? role) {
+    final formatted = _formatRole(role).trim();
+    final compact = formatted.toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
+    if (formatted.isEmpty || compact == 'superadmin') {
+      return 'Admin';
+    }
+    return formatted;
   }
 
   void setSelectedRole(Object? role) {
@@ -204,8 +230,9 @@ class AuthProvider extends ChangeNotifier {
     _errorMessage = null;
     final cleanStore =
         storeName.trim().isEmpty ? 'Steel Suvidha' : storeName.trim();
-    final cleanPin =
-        (rolePin != null && rolePin.trim().isNotEmpty) ? rolePin.trim() : _rolePin;
+    final cleanPin = (rolePin != null && rolePin.trim().isNotEmpty)
+        ? rolePin.trim()
+        : _rolePin;
     await _persistStoreAndPin(storeName: cleanStore, rolePin: cleanPin);
     notifyListeners();
 
@@ -221,8 +248,8 @@ class AuthProvider extends ChangeNotifier {
           ? fullName.trim()
           : ((ownerName != null && ownerName.trim().isNotEmpty)
               ? ownerName.trim()
-              : 'Rupesh Raj');
-      final resolvedRole = _formatRole(role);
+              : 'Store Admin');
+      final resolvedRole = _normalizeRegistrationRole(role);
 
       final payload = <String, dynamic>{
         'fullName': resolvedName,
@@ -288,7 +315,7 @@ class AuthProvider extends ChangeNotifier {
         'email': email,
         'phone': phone,
         'password': password,
-        'role': _formatRole(role),
+        'role': _normalizeRegistrationRole(role),
         'storeName': _storeName,
         'rolePin': _rolePin,
       };

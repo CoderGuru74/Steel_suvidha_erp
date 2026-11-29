@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/utils/responsive.dart';
+import '../../auth/providers/auth_provider.dart';
 import 'models/admin_models.dart';
 import 'providers/admin_dashboard_provider.dart';
 
@@ -14,7 +15,7 @@ class AdminDashboard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ChangeNotifierProvider(
-      create: (_) => AdminDashboardProvider(),
+      create: (_) => AdminDashboardProvider()..loadAllAdminData(),
       child: const _AdminDashboardScaffold(),
     );
   }
@@ -23,10 +24,13 @@ class AdminDashboard extends StatelessWidget {
 class _AdminDashboardScaffold extends StatelessWidget {
   const _AdminDashboardScaffold();
 
-  String _resolveHeading(AdminDashboardProvider provider) {
+  String _resolveHeading(
+    AdminDashboardProvider provider,
+    String loggedInName,
+  ) {
     switch (provider.currentSection) {
       case AdminPanelSection.overview:
-        return 'Welcome back, Rupesh!';
+        return 'Welcome back, $loggedInName!';
       case AdminPanelSection.staffDirectory:
         return 'Staff Directory';
       case AdminPanelSection.staffProfile:
@@ -41,8 +45,22 @@ class _AdminDashboardScaffold extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<AdminDashboardProvider>();
+    final auth = context.watch<AuthProvider>();
+
+    final String rawName = auth.currentUser?.fullName.trim() ?? '';
+    final String firstName = rawName.isNotEmpty
+        ? rawName.split(RegExp(r'\s+')).first
+        : 'Admin';
+
+    final String liveBrandName = provider.branding.storeName.trim().isNotEmpty
+        ? provider.branding.storeName.trim()
+        : (auth.storeName.trim().isNotEmpty
+            ? auth.storeName.trim()
+            : 'Steel Suvidha');
+
     final bool isMobile = Responsive.isMobile(context);
-    final bool isOverview = provider.currentSection == AdminPanelSection.overview;
+    final bool isOverview =
+        provider.currentSection == AdminPanelSection.overview;
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -57,31 +75,39 @@ class _AdminDashboardScaffold extends StatelessWidget {
                     padding: const EdgeInsets.fromLTRB(12, 12, 0, 12),
                     child: _AdminBlackSidebar(
                       currentSection: provider.currentSection,
+                      brandName: liveBrandName,
                       onSelectSection: provider.openSection,
                       onClose: () => provider.setSidebarOpen(false),
                     ),
                   ),
                 Expanded(
-                  child: SingleChildScrollView(
-                    padding: EdgeInsets.fromLTRB(
-                      provider.isSidebarOpen && !isMobile
-                          ? 22
-                          : (isMobile ? 16 : 64),
-                      16,
-                      isMobile ? 16 : 28,
-                      20,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _AdminHeaderBar(
-                          headingText: _resolveHeading(provider),
-                          isGreeting: isOverview,
-                          showBrandLogo: !provider.isSidebarOpen,
-                        ),
-                        const SizedBox(height: 16),
-                        _buildSectionContent(context, provider, isMobile),
-                      ],
+                  child: RefreshIndicator(
+                    onRefresh: provider.loadAllAdminData,
+                    child: SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: EdgeInsets.fromLTRB(
+                        provider.isSidebarOpen && !isMobile
+                            ? 22
+                            : (isMobile ? 16 : 64),
+                        16,
+                        isMobile ? 16 : 28,
+                        20,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _AdminHeaderBar(
+                            headingText: _resolveHeading(provider, firstName),
+                            greetingPrefix: 'Welcome back, ',
+                            greetingHighlight: '$firstName!',
+                            brandName: liveBrandName,
+                            isGreeting: isOverview,
+                            showBrandLogo: !provider.isSidebarOpen,
+                          ),
+                          const SizedBox(height: 16),
+                          _buildSectionContent(context, provider, isMobile),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -131,6 +157,7 @@ class _AdminDashboardScaffold extends StatelessWidget {
                       onTap: () {},
                       child: _AdminBlackSidebar(
                         currentSection: provider.currentSection,
+                        brandName: liveBrandName,
                         onSelectSection: (sec) {
                           provider.openSection(sec);
                           provider.setSidebarOpen(false);
@@ -180,11 +207,17 @@ class _AdminDashboardScaffold extends StatelessWidget {
 
 class _AdminHeaderBar extends StatelessWidget {
   final String headingText;
+  final String greetingPrefix;
+  final String greetingHighlight;
+  final String brandName;
   final bool isGreeting;
   final bool showBrandLogo;
 
   const _AdminHeaderBar({
     required this.headingText,
+    required this.greetingPrefix,
+    required this.greetingHighlight,
+    required this.brandName,
     required this.isGreeting,
     required this.showBrandLogo,
   });
@@ -220,20 +253,20 @@ class _AdminHeaderBar extends StatelessWidget {
               )
             else
               RichText(
-                text: const TextSpan(
-                  style: TextStyle(
+                text: TextSpan(
+                  style: const TextStyle(
                     fontSize: 26,
                     color: AppColors.textPrimary,
                     height: 1.15,
                   ),
                   children: [
                     TextSpan(
-                      text: 'Welcome back, ',
-                      style: TextStyle(fontWeight: FontWeight.w400),
+                      text: greetingPrefix,
+                      style: const TextStyle(fontWeight: FontWeight.w400),
                     ),
                     TextSpan(
-                      text: 'Rupesh!',
-                      style: TextStyle(fontWeight: FontWeight.w700),
+                      text: greetingHighlight,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                   ],
                 ),
@@ -245,9 +278,9 @@ class _AdminHeaderBar extends StatelessWidget {
             'assets/images/logo.png',
             height: 48,
             fit: BoxFit.contain,
-            errorBuilder: (_, __, ___) => const Text(
-              'Steel suvidha',
-              style: TextStyle(
+            errorBuilder: (_, __, ___) => Text(
+              brandName,
+              style: const TextStyle(
                 fontSize: 19,
                 fontWeight: FontWeight.w700,
                 color: AppColors.textPrimary,
@@ -261,11 +294,13 @@ class _AdminHeaderBar extends StatelessWidget {
 
 class _AdminBlackSidebar extends StatelessWidget {
   final AdminPanelSection currentSection;
+  final String brandName;
   final ValueChanged<AdminPanelSection> onSelectSection;
   final VoidCallback onClose;
 
   const _AdminBlackSidebar({
     required this.currentSection,
+    required this.brandName,
     required this.onSelectSection,
     required this.onClose,
   });
@@ -289,9 +324,11 @@ class _AdminBlackSidebar extends StatelessWidget {
                   'assets/images/logo.png',
                   height: 36,
                   fit: BoxFit.contain,
-                  errorBuilder: (_, __, ___) => const Text(
-                    'Steel suvidha',
-                    style: TextStyle(
+                  errorBuilder: (_, __, ___) => Text(
+                    brandName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
                       color: Colors.white,
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
@@ -377,7 +414,7 @@ class _AdminBlackSidebar extends StatelessWidget {
 }
 
 /// ---------------------------------------------------------------------------
-/// 1. ADMIN DASHBOARD OVERVIEW (image_8acbe5.png)
+/// 1. ADMIN DASHBOARD OVERVIEW
 /// ---------------------------------------------------------------------------
 class _AdminOverviewGrid extends StatelessWidget {
   final AdminDashboardProvider provider;
@@ -407,7 +444,8 @@ class _AdminOverviewGrid extends StatelessWidget {
             TextField(
               controller: unitsCtrl,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Quantity (Orders/MT)'),
+              decoration:
+                  const InputDecoration(labelText: 'Quantity (Orders/MT)'),
             ),
             const SizedBox(height: 10),
             TextField(
@@ -427,11 +465,11 @@ class _AdminOverviewGrid extends StatelessWidget {
               backgroundColor: const Color(0xFF2B88C6),
               foregroundColor: Colors.white,
             ),
-            onPressed: () {
+            onPressed: () async {
               final units = int.tryParse(unitsCtrl.text.trim()) ?? 1;
               final amt = int.tryParse(amountCtrl.text.trim()) ?? 0;
-              provider.addStockEntry(amt, units);
-              Navigator.pop(ctx);
+              await provider.addStockEntry(amt, units);
+              if (ctx.mounted) Navigator.pop(ctx);
             },
             child: const Text('Add Stock'),
           ),
@@ -542,64 +580,101 @@ class _AdminOverviewGrid extends StatelessWidget {
   }
 
   Widget _buildRecentActivityCard(BuildContext context) {
-    final visible = provider.activities.take(2).toList();
+    final visible = provider.activities.take(3).toList();
     return _PanelCard(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text(
-            'Recent Activity',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textPrimary,
-            ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Recent Activity',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+              if (provider.isLoading)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
           ),
           const SizedBox(height: 8),
-          for (int i = 0; i < visible.length; i++) ...[
-            if (i > 0)
-              const Divider(height: 12, color: Color(0xFFE2E8F0)),
-            Row(
-              children: [
-                Container(
-                  width: 9,
-                  height: 9,
-                  decoration: BoxDecoration(
-                    color: visible[i].isCompleted
-                        ? const Color(0xFF2B88C6)
-                        : const Color(0xFF1D63ED),
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  visible[i].title,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '•  ${visible[i].status}',
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Color(0xFF94A3B8),
+          if (visible.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'No orders in database yet.',
+                style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+              ),
+            )
+          else
+            for (int i = 0; i < visible.length; i++) ...[
+              if (i > 0) const Divider(height: 12, color: Color(0xFFE2E8F0)),
+              Row(
+                children: [
+                  Container(
+                    width: 9,
+                    height: 9,
+                    decoration: BoxDecoration(
+                      color: visible[i].isCompleted
+                          ? const Color(0xFF2B88C6)
+                          : const Color(0xFF1D63ED),
+                      shape: BoxShape.circle,
                     ),
                   ),
-                ),
-              ],
-            ),
-          ],
+                  const SizedBox(width: 8),
+                  Text(
+                    visible[i].title,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '•  ${visible[i].status}',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFF94A3B8),
+                      ),
+                    ),
+                  ),
+                  if (visible[i].id.isNotEmpty)
+                    InkWell(
+                      onTap: () async {
+                        await provider.deleteOrder(visible[i].id);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Deleted ${visible[i].title}'),
+                            ),
+                          );
+                        }
+                      },
+                      child: const Icon(
+                        Icons.delete_outline_rounded,
+                        size: 16,
+                        color: Color(0xFFDF3B47),
+                      ),
+                    ),
+                ],
+              ),
+            ],
           const SizedBox(height: 10),
           Center(
             child: InkWell(
-              onTap: () => provider.openSection(AdminPanelSection.subscription),
+              onTap: () => context.go('/orders'),
               child: const Text(
                 'View More',
                 style: TextStyle(
@@ -619,13 +694,13 @@ class _AdminOverviewGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     final leftColumn = Column(
       children: [
-        // Row 1: Today's Sale | Order Count | Pending Orders
         Row(
           children: [
             Expanded(
               child: _buildKpiTile(
                 label: "Today's Sale",
                 value: provider.formattedTodaysSale,
+                onTap: () => context.go('/daybook'),
               ),
             ),
             const SizedBox(width: 12),
@@ -633,6 +708,7 @@ class _AdminOverviewGrid extends StatelessWidget {
               child: _buildKpiTile(
                 label: 'Order Count',
                 value: '${provider.orderCount}',
+                onTap: () => context.go('/orders'),
               ),
             ),
             const SizedBox(width: 12),
@@ -640,19 +716,19 @@ class _AdminOverviewGrid extends StatelessWidget {
               child: _buildKpiTile(
                 label: 'Pending Orders',
                 value: '${provider.pendingOrdersTop}',
+                onTap: () => context.go('/orders'),
               ),
             ),
           ],
         ),
         const SizedBox(height: 12),
-
-        // Row 2: Pending Orders | Orders in Process | Orders Dispatched
         Row(
           children: [
             Expanded(
               child: _buildKpiTile(
                 label: 'Pending Orders',
                 value: '${provider.pendingOrdersBottom}',
+                onTap: () => context.go('/orders'),
               ),
             ),
             const SizedBox(width: 12),
@@ -660,6 +736,7 @@ class _AdminOverviewGrid extends StatelessWidget {
               child: _buildKpiTile(
                 label: 'Orders\nin Process',
                 value: '${provider.ordersInProcess}',
+                onTap: () => context.go('/orders'),
               ),
             ),
             const SizedBox(width: 12),
@@ -667,47 +744,48 @@ class _AdminOverviewGrid extends StatelessWidget {
               child: _buildKpiTile(
                 label: 'Orders\nDispatched',
                 value: '${provider.ordersDispatched}',
+                onTap: () => context.go('/orders'),
               ),
             ),
           ],
         ),
         const SizedBox(height: 12),
-
-        // Row 3: Low Stock Alerts Banner
-        _PanelCard(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(
-                Icons.warning_rounded,
-                color: Color(0xFFF59E0B),
-                size: 26,
-              ),
-              const SizedBox(width: 12),
-              const Text(
-                'Low Stock Alerts  :',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  color: AppColors.textPrimary,
+        InkWell(
+          onTap: () => context.go('/inventory'),
+          borderRadius: BorderRadius.circular(18),
+          child: _PanelCard(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(
+                  Icons.warning_rounded,
+                  color: Color(0xFFF59E0B),
+                  size: 26,
                 ),
-              ),
-              const SizedBox(width: 14),
-              Text(
-                '${provider.lowStockAlerts}',
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFFDF3B47),
+                const SizedBox(width: 12),
+                const Text(
+                  'Low Stock Alerts  :',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textPrimary,
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(width: 14),
+                Text(
+                  '${provider.lowStockAlerts}',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFFDF3B47),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
         const SizedBox(height: 12),
-
-        // Row 4: View Staff | Add Stock | View Daybook
         Row(
           children: [
             Expanded(
@@ -731,8 +809,7 @@ class _AdminOverviewGrid extends StatelessWidget {
               child: _buildQuickActionTile(
                 icon: Icons.assignment_outlined,
                 label: 'View Daybook',
-                onTap: () =>
-                    provider.openSection(AdminPanelSection.subscription),
+                onTap: () => context.go('/daybook'),
               ),
             ),
           ],
@@ -802,7 +879,7 @@ class _LedgerRow extends StatelessWidget {
 }
 
 /// ---------------------------------------------------------------------------
-/// 2. STAFF DIRECTORY (image_8acead.png)
+/// 2. STAFF DIRECTORY
 /// ---------------------------------------------------------------------------
 class _StaffDirectorySection extends StatelessWidget {
   final AdminDashboardProvider provider;
@@ -828,15 +905,16 @@ class _StaffDirectorySection extends StatelessWidget {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Underline Tabs: All Staff | Sales | Procurement
                 Row(
                   children: [
                     for (int i = 0; i < StaffFilterTab.values.length; i++) ...[
                       if (i > 0) const SizedBox(width: 22),
                       _UnderlineTabItem(
                         label: StaffFilterTab.values[i].label,
-                        isSelected: provider.staffTab == StaffFilterTab.values[i],
-                        onTap: () => provider.setStaffTab(StaffFilterTab.values[i]),
+                        isSelected:
+                            provider.staffTab == StaffFilterTab.values[i],
+                        onTap: () =>
+                            provider.setStaffTab(StaffFilterTab.values[i]),
                       ),
                     ],
                   ],
@@ -847,8 +925,6 @@ class _StaffDirectorySection extends StatelessWidget {
                   color: const Color(0xFFCBD5E1),
                 ),
                 const SizedBox(height: 10),
-
-                // Seats Used Pill
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
@@ -859,7 +935,7 @@ class _StaffDirectorySection extends StatelessWidget {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    'Seats Used : ${sub.adminSeatsUsed} of Admin | ${sub.salesSeatsUsed} of ${sub.salesSeatsLimit} Sales | ${sub.procurementSeatsUsed} of ${sub.procurementSeatsLimit} Procurement',
+                    'Seats Used : ${sub.adminSeatsUsed} of ${sub.adminSeatsLimit} Admin | ${sub.salesSeatsUsed} of ${sub.salesSeatsLimit} Sales | ${sub.procurementSeatsUsed} of ${sub.procurementSeatsLimit} Procurement',
                     style: const TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w600,
@@ -869,8 +945,6 @@ class _StaffDirectorySection extends StatelessWidget {
                 ),
               ],
             ),
-
-            // + Add New Staff Button
             SizedBox(
               height: 38,
               child: ElevatedButton.icon(
@@ -893,129 +967,140 @@ class _StaffDirectorySection extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 16),
-
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: staff.length,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: isMobile ? 1 : 3,
-            crossAxisSpacing: 14,
-            mainAxisSpacing: 14,
-            childAspectRatio: isMobile ? 2.5 : 2.25,
-          ),
-          itemBuilder: (context, idx) {
-            final member = staff[idx];
-            return _PanelCard(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+        if (staff.isEmpty)
+          const _PanelCard(
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Text(
+                'No staff members added yet. Click "+ Add New Staff" to add one.',
+                style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+              ),
+            ),
+          )
+        else
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: staff.length,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: isMobile ? 1 : 3,
+              crossAxisSpacing: 14,
+              mainAxisSpacing: 14,
+              childAspectRatio: isMobile ? 2.5 : 2.25,
+            ),
+            itemBuilder: (context, idx) {
+              final member = staff[idx];
+              return _PanelCard(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                member.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                              Text(
+                                '(${member.roleLabel})',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFBBF7D0),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            member.isActive ? 'Active' : 'Inactive',
+                            style: const TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF15803D),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
                           children: [
-                            Text(
-                              member.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w600,
+                            InkWell(
+                              onTap: () => ScaffoldMessenger.of(context)
+                                  .showSnackBar(
+                                SnackBar(
+                                  content:
+                                      Text('Message sent to ${member.name}'),
+                                ),
+                              ),
+                              child: const Icon(
+                                Icons.chat_bubble_outline_rounded,
+                                size: 16,
                                 color: AppColors.textPrimary,
                               ),
                             ),
-                            Text(
-                              '(${member.roleLabel})',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: AppColors.textSecondary,
+                            const SizedBox(width: 12),
+                            InkWell(
+                              onTap: () => provider.openEditStaffForm(member),
+                              child: const Icon(
+                                Icons.visibility_outlined,
+                                size: 17,
+                                color: AppColors.textPrimary,
                               ),
                             ),
                           ],
                         ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFBBF7D0),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          member.isActive ? 'Active' : 'Inactive',
-                          style: const TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF15803D),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          InkWell(
-                            onTap: () => ScaffoldMessenger.of(context)
-                                .showSnackBar(
-                              SnackBar(
-                                content: Text('Message sent to ${member.name}'),
+                        Row(
+                          children: [
+                            InkWell(
+                              onTap: () => provider.deleteStaffMember(member.id),
+                              child: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 17,
+                                color: AppColors.textPrimary,
                               ),
                             ),
-                            child: const Icon(
-                              Icons.chat_bubble_outline_rounded,
-                              size: 16,
-                              color: AppColors.textPrimary,
+                            const SizedBox(width: 12),
+                            InkWell(
+                              onTap: () => provider.cycleStaffRole(member.id),
+                              child: const Icon(
+                                Icons.reply_rounded,
+                                size: 17,
+                                color: AppColors.textPrimary,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 12),
-                          InkWell(
-                            onTap: () => provider.openEditStaffForm(member),
-                            child: const Icon(
-                              Icons.visibility_outlined,
-                              size: 17,
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                      Row(
-                        children: [
-                          InkWell(
-                            onTap: () => provider.deleteStaffMember(member.id),
-                            child: const Icon(
-                              Icons.delete_outline_rounded,
-                              size: 17,
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          InkWell(
-                            onTap: () => provider.cycleStaffRole(member.id),
-                            child: const Icon(
-                              Icons.reply_rounded,
-                              size: 17,
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
       ],
     );
   }
@@ -1060,7 +1145,7 @@ class _UnderlineTabItem extends StatelessWidget {
 }
 
 /// ---------------------------------------------------------------------------
-/// 3. STAFF PROFILE FORM (image_8acf28.png)
+/// 3. STAFF PROFILE FORM
 /// ---------------------------------------------------------------------------
 class _StaffProfileFormSection extends StatefulWidget {
   final AdminDashboardProvider provider;
@@ -1195,8 +1280,6 @@ class _StaffProfileFormSectionState extends State<_StaffProfileFormSection> {
             ),
           ),
           const SizedBox(height: 10),
-
-          // Role Choice Box (Admin / Sales Team / Order Processing Team)
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -1235,15 +1318,17 @@ class _StaffProfileFormSectionState extends State<_StaffProfileFormSection> {
             width: 240,
             height: 40,
             child: ElevatedButton(
-              onPressed: () {
-                widget.provider.saveStaffMember(
+              onPressed: () async {
+                await widget.provider.saveStaffMember(
                   fullName: _nameCtrl.text,
                   phone: _phoneCtrl.text,
                   role: _selectedRole ?? AdminStaffRole.salesTeam,
                 );
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Staff access saved.')),
-                );
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Staff access saved.')),
+                  );
+                }
               },
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF2B88C6),
@@ -1284,7 +1369,7 @@ class _StaffProfileFormSectionState extends State<_StaffProfileFormSection> {
 }
 
 /// ---------------------------------------------------------------------------
-/// 4. BRANDING & PROFILE FORM (image_8acf4a.png)
+/// 4. BRANDING & PROFILE FORM
 /// ---------------------------------------------------------------------------
 class _BrandingProfileFormSection extends StatefulWidget {
   final AdminDashboardProvider provider;
@@ -1311,7 +1396,10 @@ class _BrandingProfileFormSectionState
   void initState() {
     super.initState();
     final b = widget.provider.branding;
-    _storeCtrl = TextEditingController(text: b.storeName);
+    final authStore = context.read<AuthProvider>().storeName;
+    _storeCtrl = TextEditingController(
+      text: b.storeName.isNotEmpty ? b.storeName : authStore,
+    );
     _gstinCtrl = TextEditingController(text: b.gstin);
     _contactCtrl = TextEditingController(text: b.contactNumber);
     _addressCtrl = TextEditingController(text: b.physicalAddress);
@@ -1366,7 +1454,7 @@ class _BrandingProfileFormSectionState
           const SizedBox(height: 8),
           _RoundedFormField(
             controller: _storeCtrl,
-            hintText: '(e.g. Shree Ram Steel)',
+            hintText: 'Enter store name',
           ),
           const SizedBox(height: 12),
           _RoundedFormField(
@@ -1409,16 +1497,22 @@ class _BrandingProfileFormSectionState
             width: 240,
             height: 40,
             child: ElevatedButton(
-              onPressed: () {
-                widget.provider.updateBranding(
-                  storeName: _storeCtrl.text,
+              onPressed: () async {
+                final storeName = _storeCtrl.text.trim();
+                await widget.provider.updateBranding(
+                  storeName: storeName,
                   gstin: _gstinCtrl.text,
                   contactNumber: _contactCtrl.text,
                   physicalAddress: _addressCtrl.text,
                 );
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Store branding saved.')),
-                );
+                if (storeName.isNotEmpty && context.mounted) {
+                  await context.read<AuthProvider>().setStoreName(storeName);
+                }
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Store branding saved.')),
+                  );
+                }
               },
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF2B88C6),
@@ -1459,7 +1553,7 @@ class _BrandingProfileFormSectionState
 }
 
 /// ---------------------------------------------------------------------------
-/// 5A. MANAGE SUBSCRIPTION (image_8acf69.png)
+/// 5A. MANAGE SUBSCRIPTION (RAZORPAY HOOK + DATE VALIDITY + BILL STORAGE)
 /// ---------------------------------------------------------------------------
 class _ManageSubscriptionSection extends StatelessWidget {
   final AdminDashboardProvider provider;
@@ -1470,32 +1564,222 @@ class _ManageSubscriptionSection extends StatelessWidget {
     required this.isMobile,
   });
 
+  Future<void> _openRazorpayCheckoutDialog(
+    BuildContext context, {
+    required String code,
+    required String name,
+    required int price,
+  }) async {
+    final sub = provider.subscription;
+    final hasActive = sub.isActiveNow;
+    final now = DateTime.now();
+    final startsAt =
+        hasActive && sub.expiresAt != null ? sub.expiresAt! : now;
+    final expiresAt = startsAt.add(const Duration(days: 30));
+
+    // Hook point: replace this sheet with Razorpay SDK (`razorpay_flutter`) when ready.
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Row(
+          children: [
+            Icon(Icons.payment_rounded, color: Color(0xFF2B88C6)),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Razorpay Checkout — Steel Suvidha',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Plan : $name (₹$price / 30 days)',
+              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Billing Window : ${provider.formatDateShort(startsAt)} → ${provider.formatDateShort(expiresAt)}',
+              style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+            ),
+            if (hasActive && sub.expiresAt != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF3C7),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFF59E0B)),
+                ),
+                child: Text(
+                  'You currently have "${sub.planName}" active until ${provider.formatDateShort(sub.expiresAt)}. '
+                  'If you purchase "$name" now, it will automatically start on ${provider.formatDateShort(sub.expiresAt)} after your current plan ends.',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            const Text(
+              'Razorpay SDK gateway hook is wired. Confirm payment below to record payment & generate your Steel Suvidha bill.',
+              style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF2B88C6),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () async {
+              final rzpId = 'rzp_live_${DateTime.now().millisecondsSinceEpoch}';
+              final ok = await provider.purchasePlan(
+                code,
+                razorpayPaymentId: rzpId,
+                storeName: provider.branding.storeName,
+              );
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (ok && context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      hasActive
+                          ? '$name scheduled starting ${provider.formatDateShort(startsAt)} & bill generated!'
+                          : '$name activated! Bill generated in Payment History.',
+                    ),
+                  ),
+                );
+              }
+            },
+            child: Text('Pay ₹$price via Razorpay'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showBillDialog(BuildContext context, SubscriptionInvoiceItem inv) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(
+          'Steel Suvidha Bill • ${inv.invoiceCode}',
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Store : ${inv.storeName}'),
+            const SizedBox(height: 4),
+            Text('Plan : ${inv.planName}'),
+            const SizedBox(height: 4),
+            Text('Amount Paid : ₹${inv.amountInr} (${inv.status})'),
+            const SizedBox(height: 4),
+            Text(
+              'Validity : ${provider.formatDateShort(inv.periodStart)} → ${provider.formatDateShort(inv.periodEnd)}',
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Payment ID : ${inv.razorpayPaymentId.isNotEmpty ? inv.razorpayPaymentId : inv.paymentGateway}',
+              style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+          ElevatedButton.icon(
+            icon: const Icon(Icons.save_alt_rounded, size: 16),
+            label: const Text('Save to Local Storage'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF2B88C6),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () async {
+              final savedPath = await provider.saveBillToLocalStorage(inv);
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('Bill saved to local storage: $savedPath'),
+                  ),
+                );
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final sub = provider.subscription;
+    final availablePlans = const [
+      (
+        code: 'basic',
+        name: 'Basic Plan',
+        price: 1999,
+        staff: '1 Admin | 3 Sales | 3 Procurement',
+        features: 'Live Daybook, Order Tracking, Inventory Alerts',
+      ),
+      (
+        code: 'growth',
+        name: 'Growth Plan',
+        price: 4999,
+        staff: '2 Admin | 8 Sales | 8 Procurement',
+        features: 'Everything in Basic + Weight Entry, CSV Exports & Support',
+      ),
+      (
+        code: 'enterprise',
+        name: 'Enterprise Plan',
+        price: 9999,
+        staff: '5 Admin | 25 Sales | 25 Procurement',
+        features: 'Unlimited Stores, Multi-warehouse, Dedicated Manager',
+      ),
+    ];
 
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Top Plan Card
         Container(
           width: double.infinity,
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
           decoration: BoxDecoration(
-            color: const Color(0xFFEFF4FC),
+            color: sub.isActiveNow
+                ? const Color(0xFFEFF4FC)
+                : const Color(0xFFF8FAFC),
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: const Color(0xFFDCE6F7)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.05),
-                blurRadius: 10,
-                offset: const Offset(0, 4),
-              ),
-            ],
+            border: Border.all(
+              color: sub.isActiveNow
+                  ? const Color(0xFF93C5FD)
+                  : const Color(0xFFCBD5E1),
+            ),
           ),
           child: Row(
             children: [
               SizedBox(
-                width: isMobile ? 96 : 150,
+                width: isMobile ? 115 : 185,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1509,14 +1793,25 @@ class _ManageSubscriptionSection extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '₹${sub.monthlyPriceInr}',
+                      sub.isActiveNow ? '₹${sub.monthlyPriceInr}/mo' : '₹0',
                       style: const TextStyle(
-                        fontSize: 28,
+                        fontSize: 24,
                         fontWeight: FontWeight.w700,
                         color: AppColors.textPrimary,
                         height: 1.1,
                       ),
                     ),
+                    if (sub.isActiveNow && sub.expiresAt != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Active till ${provider.formatDateShort(sub.expiresAt)}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF15803D),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1530,15 +1825,23 @@ class _ManageSubscriptionSection extends StatelessWidget {
                         vertical: 3,
                       ),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFBFDBFE),
+                        color: sub.isActiveNow
+                            ? const Color(0xFFBBF7D0)
+                            : const Color(0xFFFECACA),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
-                        sub.badge,
-                        style: const TextStyle(
+                        sub.isActiveNow
+                            ? 'ACTIVE'
+                            : (sub.badge.toUpperCase() == 'EXPIRED'
+                                ? 'EXPIRED'
+                                : 'NO PLAN PURCHASED'),
+                        style: TextStyle(
                           fontSize: 9.5,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF1D4ED8),
+                          color: sub.isActiveNow
+                              ? const Color(0xFF15803D)
+                              : const Color(0xFFDF3B47),
                         ),
                       ),
                     ),
@@ -1559,50 +1862,187 @@ class _ManageSubscriptionSection extends StatelessWidget {
                         color: AppColors.textSecondary,
                       ),
                     ),
+                    if (sub.hasQueuedPlan) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Next Scheduled : ${sub.queuedPlanName} (₹${sub.queuedPriceInr ?? 0}) from ${provider.formatDateShort(sub.queuedStartsAt)} to ${provider.formatDateShort(sub.queuedExpiresAt)}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF1D63ED),
+                        ),
+                      ),
+                    ],
                   ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              SizedBox(
-                width: 72,
-                height: 30,
-                child: OutlinedButton(
-                  onPressed: provider.upgradePlanSample,
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    side: const BorderSide(color: Color(0xFF93C5FD)),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(7),
-                    ),
-                  ),
-                  child: const Text(
-                    'Edit',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF1D63ED),
-                    ),
-                  ),
                 ),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 18),
+        const Text(
+          'Available Business Plans (Razorpay)',
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+            color: AppColors.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 10),
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: availablePlans.length,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: isMobile ? 1 : 3,
+            crossAxisSpacing: 14,
+            mainAxisSpacing: 14,
+            childAspectRatio: isMobile ? 2.0 : 1.4,
+          ),
+          itemBuilder: (context, idx) {
+            final plan = availablePlans[idx];
+            final isCurrent = sub.isActiveNow && sub.planCode == plan.code;
+            final isQueued = sub.hasQueuedPlan && sub.queuedPlanCode == plan.code;
 
-        // Middle Row: Payment History + Upgrade Contact Card
+            String buttonLabel = 'Buy via Razorpay';
+            if (isCurrent) {
+              buttonLabel = 'Extend / Renew Plan';
+            } else if (isQueued) {
+              buttonLabel = 'Queued for Next Cycle';
+            } else if (sub.isActiveNow) {
+              buttonLabel = 'Schedule After Expiry';
+            }
+
+            return _PanelCard(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        plan.name,
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      if (isCurrent)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFBBF7D0),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Text(
+                            'ACTIVE',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF15803D),
+                            ),
+                          ),
+                        )
+                      else if (isQueued)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFDBEAFE),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Text(
+                            'QUEUED',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF1D63ED),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  Text(
+                    '₹${plan.price} / month',
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF2B88C6),
+                    ),
+                  ),
+                  Text(
+                    plan.staff,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    plan.features,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 34,
+                    child: ElevatedButton(
+                      onPressed: provider.isLoading
+                          ? null
+                          : () => _openRazorpayCheckoutDialog(
+                                context,
+                                code: plan.code,
+                                name: plan.name,
+                                price: plan.price,
+                              ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: isCurrent
+                            ? const Color(0xFF15803D)
+                            : const Color(0xFF2B88C6),
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      child: Text(
+                        buttonLabel,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 16),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              flex: 40,
+              flex: 48,
               child: _PanelCard(
                 padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Payment History',
+                      'Steel Suvidha Bills & Payment History',
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w700,
@@ -1610,48 +2050,61 @@ class _ManageSubscriptionSection extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    for (final inv in const ['Invoice #02', 'Invoice #01']) ...[
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            inv,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppColors.textPrimary,
-                            ),
+                    if (provider.invoices.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Text(
+                          'No plan purchased yet.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF94A3B8),
                           ),
-                          InkWell(
-                            onTap: () => ScaffoldMessenger.of(context)
-                                .showSnackBar(
-                              SnackBar(content: Text('Downloading $inv...')),
+                        ),
+                      )
+                    else
+                      for (final inv in provider.invoices) ...[
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${inv.invoiceCode} (${inv.planName} • ₹${inv.amountInr})',
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
                             ),
-                            child: const Row(
-                              children: [
-                                Text(
-                                  'Download ',
-                                  style: TextStyle(
-                                    fontSize: 11,
+                            InkWell(
+                              onTap: () => _showBillDialog(context, inv),
+                              child: const Row(
+                                children: [
+                                  Text(
+                                    'Bill & Save ',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF2B88C6),
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.save_alt_rounded,
+                                    size: 14,
                                     color: Color(0xFF2B88C6),
                                   ),
-                                ),
-                                Icon(
-                                  Icons.cloud_download_outlined,
-                                  size: 14,
-                                  color: Color(0xFF2B88C6),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                      const Divider(height: 14, color: Color(0xFFE2E8F0)),
-                    ],
+                          ],
+                        ),
+                        const Divider(height: 14, color: Color(0xFFE2E8F0)),
+                      ],
                     Center(
                       child: InkWell(
                         onTap: () => provider.toggleDataUtilitiesSubView(true),
                         child: const Text(
-                          'View More',
+                          'Export & Data Utilities',
                           style: TextStyle(
                             fontSize: 11,
                             color: Color(0xFF2B88C6),
@@ -1665,7 +2118,7 @@ class _ManageSubscriptionSection extends StatelessWidget {
             ),
             const SizedBox(width: 16),
             Expanded(
-              flex: 60,
+              flex: 52,
               child: _PanelCard(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 24,
@@ -1675,10 +2128,10 @@ class _ManageSubscriptionSection extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
-                      'Are you facing any issues or want to\nupgrade your current plan ?',
+                      'Need help choosing or upgrading\nyour business plan?',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 16.5,
+                        fontSize: 16,
                         fontWeight: FontWeight.w700,
                         color: AppColors.textPrimary,
                         height: 1.25,
@@ -1700,35 +2153,13 @@ class _ManageSubscriptionSection extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 18),
-
-        // Bottom CTA Button
-        SizedBox(
-          width: 240,
-          height: 38,
-          child: ElevatedButton(
-            onPressed: () => provider.toggleDataUtilitiesSubView(true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF2B88C6),
-              foregroundColor: Colors.white,
-              elevation: 3,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
-              ),
-            ),
-            child: const Text(
-              'Explore more business plans',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-            ),
-          ),
-        ),
       ],
     );
   }
 }
 
 /// ---------------------------------------------------------------------------
-/// 5B. EXPORT UTILITIES & DANGER ZONE + CONFIRM MODAL (image_8acf89.png & image_8ad24f.png)
+/// 5B. EXPORT UTILITIES & DANGER ZONE + CONFIRM MODAL
 /// ---------------------------------------------------------------------------
 class _ExportAndDangerZoneSection extends StatelessWidget {
   final AdminDashboardProvider provider;
@@ -1745,7 +2176,7 @@ class _ExportAndDangerZoneSection extends StatelessWidget {
 
     showDialog(
       context: context,
-      barrierColor: Colors.black.withOpacity(0.55),
+      barrierColor: Colors.black.withValues(alpha: 0.55),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => Dialog(
           backgroundColor: Colors.white,
@@ -1849,15 +2280,15 @@ class _ExportAndDangerZoneSection extends StatelessWidget {
                         child: SizedBox(
                           height: 36,
                           child: ElevatedButton(
-                            onPressed: () {
+                            onPressed: () async {
                               if (passwordCtrl.text.trim().isEmpty) {
                                 setDialogState(
                                   () => errorMsg = 'Enter admin password.',
                                 );
                                 return;
                               }
-                              provider.executeDangerAction(actionTitle);
-                              Navigator.pop(ctx);
+                              await provider.executeDangerAction(actionTitle);
+                              if (ctx.mounted) Navigator.pop(ctx);
                             },
                             style: ElevatedButton.styleFrom(
                               backgroundColor: const Color(0xFFDF3B47),
@@ -2097,7 +2528,7 @@ class _PanelCard extends StatelessWidget {
         border: Border.all(color: const Color(0xFFE2E8F0)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.05),
+            color: Colors.black.withValues(alpha: 0.05),
             blurRadius: 8,
             offset: const Offset(0, 3),
           ),

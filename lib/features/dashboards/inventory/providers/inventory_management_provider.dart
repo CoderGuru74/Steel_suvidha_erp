@@ -1,71 +1,79 @@
 import 'package:flutter/foundation.dart';
+import '../../../../core/network/erp_api_client.dart';
 import '../models/inventory_models.dart';
 
 class InventoryManagementProvider extends ChangeNotifier {
   InventorySubPage _currentPage = InventorySubPage.overview;
   bool _isSidebarOpen = false;
-  int _totalSkuCount = 68;
-  int _inventoryCurrentValue = 68;
-  int _lowStockAlertsCount = 3;
+  bool _isLoading = false;
+  String? _errorMessage;
   String? _selectedSkuId;
   InventorySkuRecord? _inspectedSku;
+  final List<InventorySkuRecord> _skus = [];
 
-  final List<InventorySkuRecord> _skus = [
-    const InventorySkuRecord(
-      id: 'SKU-1',
-      title: 'TMT Bar 12mm FE500D',
-      specsSummary: 'Specs : Dia 12, FE500D, L 12m',
-      stockLabel: '120 rolls',
-      brand: 'Tata Tiscon',
-      materialType: 'TMT Bar',
-      grade: 'FE500D',
-      length: '12m',
-      quantity: 120,
-      lowStockThreshold: 25,
-      supplier: 'Tata Steel Dealer',
-      storageLocation: 'Bay A-1',
-      buyingPrice: 54000,
-    ),
-    const InventorySkuRecord(
-      id: 'SKU-2',
-      title: 'TMT Bar 12mm FE500D',
-      specsSummary: 'Specs : Dia 12, FE500D, L 12m',
-      stockLabel: '120 rolls',
-      brand: 'JSW Steel',
-      materialType: 'TMT Bar',
-      grade: 'FE500D',
-      length: '12m',
-      quantity: 120,
-      lowStockThreshold: 25,
-      supplier: 'JSW Distribution',
-      storageLocation: 'Bay A-2',
-      buyingPrice: 53500,
-    ),
-    const InventorySkuRecord(
-      id: 'SKU-3',
-      title: 'TMT Bar 12mm FE500D',
-      specsSummary: 'Specs : Dia 12, FE500D, L 12m',
-      stockLabel: '120 rolls',
-      brand: 'SAIL',
-      materialType: 'TMT Bar',
-      grade: 'FE500D',
-      length: '12m',
-      quantity: 120,
-      lowStockThreshold: 25,
-      supplier: 'SAIL Yard',
-      storageLocation: 'Bay B-1',
-      buyingPrice: 52800,
-    ),
-  ];
+  InventoryManagementProvider() {
+    loadInventory();
+  }
 
   InventorySubPage get currentPage => _currentPage;
   bool get isSidebarOpen => _isSidebarOpen;
-  int get totalSkuCount => _totalSkuCount;
-  int get inventoryCurrentValue => _inventoryCurrentValue;
-  int get lowStockAlertsCount => _lowStockAlertsCount;
+  bool get isLoading => _isLoading;
+  String? get errorMessage => _errorMessage;
+
+  int get totalSkuCount => _skus.length;
+
+  int get inventoryCurrentValue {
+    final total = _skus.fold<double>(
+      0,
+      (sum, item) => sum + (item.quantity * item.buyingPrice),
+    );
+    return total.round();
+  }
+
+  int get lowStockAlertsCount =>
+      _skus.where((item) => item.isLowStock).length;
+
   String? get selectedSkuId => _selectedSkuId;
   InventorySkuRecord? get inspectedSku => _inspectedSku;
   List<InventorySkuRecord> get skus => List.unmodifiable(_skus);
+
+  Future<void> loadInventory() async {
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final data = await ErpApiClient.instance.get('/api/inventory');
+      final rawList = (data['items'] as List<dynamic>? ?? const []);
+      final parsedItems = <InventorySkuRecord>[];
+
+      for (final entry in rawList) {
+        if (entry is Map<String, dynamic>) {
+          parsedItems.add(InventorySkuRecord.fromJson(entry));
+        } else if (entry is Map) {
+          parsedItems.add(
+            InventorySkuRecord.fromJson(Map<String, dynamic>.from(entry)),
+          );
+        }
+      }
+
+      _skus
+        ..clear()
+        ..addAll(parsedItems);
+
+      if (_selectedSkuId != null &&
+          !_skus.any((item) => item.id == _selectedSkuId)) {
+        _selectedSkuId = _skus.isNotEmpty ? _skus.first.id : null;
+      } else if (_selectedSkuId == null && _skus.isNotEmpty) {
+        _selectedSkuId = _skus.first.id;
+      }
+    } catch (e) {
+      _errorMessage = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
 
   void toggleSidebar() {
     _isSidebarOpen = !_isSidebarOpen;
@@ -98,7 +106,7 @@ class InventoryManagementProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void createSku({
+  Future<bool> createSku({
     required String materialType,
     required String brand,
     required String specification,
@@ -111,46 +119,98 @@ class InventoryManagementProvider extends ChangeNotifier {
     required String storageLocation,
     required String buyingPriceText,
     required String notes,
-  }) {
-    final cleanType = materialType.trim().isEmpty ? 'TMT Bar' : materialType.trim();
+  }) async {
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    final cleanType =
+        materialType.trim().isEmpty ? 'TMT Bar' : materialType.trim();
     final cleanBrand = brand.trim().isEmpty ? 'Tata Tiscon' : brand.trim();
-    final cleanSpec = specification.trim().isEmpty ? 'Dia 12' : specification.trim();
+    final cleanSpec =
+        specification.trim().isEmpty ? 'Dia 12' : specification.trim();
     final cleanGrade = grade.trim().isEmpty ? 'FE500D' : grade.trim();
     final cleanLength = length.trim().isEmpty ? '12m' : length.trim();
-    final parsedQty = int.tryParse(quantityText.trim()) ?? 120;
+    final parsedQty = int.tryParse(quantityText.trim()) ?? 0;
     final parsedThreshold = int.tryParse(lowStockThresholdText.trim()) ?? 10;
     final parsedPrice = double.tryParse(buyingPriceText.trim()) ?? 0;
+    final suffix = (DateTime.now().millisecondsSinceEpoch % 1000000)
+        .toString()
+        .padLeft(6, '0');
+    final generatedCode = 'SKU-$suffix';
 
-    final newSku = InventorySkuRecord(
-      id: 'SKU-${DateTime.now().millisecondsSinceEpoch}',
-      title: '$cleanType $cleanSpec $cleanGrade',
-      specsSummary: 'Specs : $cleanSpec, $cleanGrade, L $cleanLength',
-      stockLabel: '$parsedQty rolls',
-      brand: cleanBrand,
-      materialType: cleanType,
-      grade: cleanGrade,
-      length: cleanLength,
-      quantity: parsedQty,
-      lowStockThreshold: parsedThreshold,
-      supplier: supplier.trim(),
-      storageLocation: storageLocation.trim(),
-      buyingPrice: parsedPrice,
-      notes: notes.trim(),
-      weightPrefix: weightPrefix.trim(),
-    );
+    try {
+      final res = await ErpApiClient.instance.post(
+        '/api/inventory',
+        <String, dynamic>{
+          'sku': generatedCode,
+          'name': '$cleanType $cleanSpec $cleanGrade',
+          'category': cleanBrand,
+          'brand': cleanBrand,
+          'materialType': cleanType,
+          'specification': cleanSpec,
+          'grade': cleanGrade,
+          'length': cleanLength,
+          'unit': 'Rolls',
+          'stockQty': parsedQty,
+          'reorderLevel': parsedThreshold,
+          'unitPrice': parsedPrice,
+          'supplier': supplier.trim(),
+          'storageLocation': storageLocation.trim(),
+          'notes': notes.trim(),
+          'weightPrefix': weightPrefix.trim(),
+        },
+      );
 
-    _skus.insert(0, newSku);
-    _selectedSkuId = newSku.id;
-    _totalSkuCount += 1;
-    _inventoryCurrentValue += 1;
-    if (newSku.isLowStock) {
-      _lowStockAlertsCount += 1;
+      final created = res['item'] is Map<String, dynamic>
+          ? InventorySkuRecord.fromJson(res['item'] as Map<String, dynamic>)
+              .copyWith(
+              brand: cleanBrand,
+              materialType: cleanType,
+              specification: cleanSpec,
+              grade: cleanGrade,
+              length: cleanLength,
+              specsSummary: 'Specs : $cleanSpec, $cleanGrade, L $cleanLength',
+              stockLabel: '$parsedQty rolls',
+              supplier: supplier.trim(),
+              storageLocation: storageLocation.trim(),
+              notes: notes.trim(),
+              weightPrefix: weightPrefix.trim(),
+            )
+          : InventorySkuRecord(
+              id: generatedCode,
+              skuCode: generatedCode,
+              title: '$cleanType $cleanSpec $cleanGrade',
+              specsSummary: 'Specs : $cleanSpec, $cleanGrade, L $cleanLength',
+              stockLabel: '$parsedQty rolls',
+              brand: cleanBrand,
+              materialType: cleanType,
+              specification: cleanSpec,
+              grade: cleanGrade,
+              length: cleanLength,
+              quantity: parsedQty,
+              lowStockThreshold: parsedThreshold,
+              supplier: supplier.trim(),
+              storageLocation: storageLocation.trim(),
+              buyingPrice: parsedPrice,
+              notes: notes.trim(),
+              weightPrefix: weightPrefix.trim(),
+            );
+
+      _skus.insert(0, created);
+      _selectedSkuId = created.id;
+      _currentPage = InventorySubPage.overview;
+      return true;
+    } catch (e) {
+      _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
     }
-    _currentPage = InventorySubPage.overview;
-    notifyListeners();
   }
 
-  void updateInventoryStock({
+  Future<bool> updateInventoryStock({
     required String? skuId,
     required String adjustmentForm,
     required String unit,
@@ -158,73 +218,144 @@ class InventoryManagementProvider extends ChangeNotifier {
     required String supplier,
     required String storageLocation,
     required String buyingPriceText,
-  }) {
+  }) async {
+    if (_skus.isEmpty) {
+      _errorMessage = 'No SKU available to update';
+      notifyListeners();
+      return false;
+    }
+
+    final targetId = skuId ?? _selectedSkuId ?? _skus.first.id;
+    final idx = _skus.indexWhere((s) => s.id == targetId);
+    if (idx == -1) {
+      _errorMessage = 'Selected SKU not found';
+      notifyListeners();
+      return false;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    final current = _skus[idx];
     final delta = int.tryParse(quantityText.trim()) ?? 0;
     final parsedPrice = double.tryParse(buyingPriceText.trim());
-    final cleanUnit = unit.trim().isEmpty ? 'rolls' : unit.trim().toLowerCase();
+    final cleanUnit = unit.trim().isEmpty ? current.unit : unit.trim();
+    final isDeduction = adjustmentForm.toLowerCase().contains('deduct') ||
+        adjustmentForm.toLowerCase().contains('damage') ||
+        adjustmentForm.toLowerCase().contains('return');
+    final nextQty = isDeduction
+        ? (current.quantity - delta).clamp(0, 999999999)
+        : (current.quantity + delta).clamp(0, 999999999);
+    final nextPrice = parsedPrice ?? current.buyingPrice;
+    final nextSupplier =
+        supplier.trim().isEmpty ? current.supplier : supplier.trim();
+    final nextLocation = storageLocation.trim().isEmpty
+        ? current.storageLocation
+        : storageLocation.trim();
 
-    if (skuId != null && _skus.isNotEmpty) {
-      final idx = _skus.indexWhere((s) => s.id == skuId);
-      if (idx != -1) {
-        final current = _skus[idx];
-        final isDeduction = adjustmentForm.toLowerCase().contains('deduct') ||
-            adjustmentForm.toLowerCase().contains('damage');
-        final nextQty = isDeduction
-            ? (current.quantity - delta).clamp(0, 999999)
-            : (current.quantity + delta).clamp(0, 999999);
+    try {
+      final res = await ErpApiClient.instance.post(
+        '/api/inventory',
+        <String, dynamic>{
+          'sku': current.skuCode.isNotEmpty ? current.skuCode : current.id,
+          'name': current.title,
+          'category': current.brand,
+          'brand': current.brand,
+          'materialType': current.materialType,
+          'specification': current.specification,
+          'grade': current.grade,
+          'length': current.length,
+          'unit': cleanUnit,
+          'stockQty': nextQty,
+          'reorderLevel': current.lowStockThreshold,
+          'unitPrice': nextPrice,
+          'supplier': nextSupplier,
+          'storageLocation': nextLocation,
+          'notes': current.notes,
+          'weightPrefix': current.weightPrefix,
+        },
+      );
 
-        _skus[idx] = current.copyWith(
-          quantity: nextQty,
-          stockLabel: '$nextQty $cleanUnit',
-          supplier: supplier.trim().isEmpty ? current.supplier : supplier.trim(),
-          storageLocation: storageLocation.trim().isEmpty
-              ? current.storageLocation
-              : storageLocation.trim(),
-          buyingPrice: parsedPrice ?? current.buyingPrice,
-        );
-      }
+      final updatedFromServer = res['item'] is Map<String, dynamic>
+          ? InventorySkuRecord.fromJson(res['item'] as Map<String, dynamic>)
+          : current;
+
+      _skus[idx] = current.copyWith(
+        id: updatedFromServer.id.isNotEmpty ? updatedFromServer.id : current.id,
+        skuCode: updatedFromServer.skuCode.isNotEmpty
+            ? updatedFromServer.skuCode
+            : current.skuCode,
+        quantity: nextQty,
+        stockLabel: '$nextQty ${cleanUnit.toLowerCase()}',
+        unit: cleanUnit,
+        buyingPrice: nextPrice,
+        supplier: nextSupplier,
+        storageLocation: nextLocation,
+      );
+      _selectedSkuId = _skus[idx].id;
+      _currentPage = InventorySubPage.overview;
+      return true;
+    } catch (e) {
+      _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
     }
-
-    if (delta > 0) {
-      _inventoryCurrentValue += delta;
-    }
-    _currentPage = InventorySubPage.overview;
-    notifyListeners();
   }
 
-  bool confirmDangerAction({
+  Future<bool> confirmDangerAction({
     required DangerActionType actionType,
     required String password,
     String? skuId,
-  }) {
-    if (password.trim().isEmpty) return false;
-
-    final targetId = skuId ?? _selectedSkuId;
-    switch (actionType) {
-      case DangerActionType.deleteSku:
-        if (targetId != null) {
-          _skus.removeWhere((s) => s.id == targetId);
-          if (_selectedSkuId == targetId) _selectedSkuId = null;
-        } else if (_skus.isNotEmpty) {
-          _skus.removeAt(0);
-        }
-        _totalSkuCount = (_totalSkuCount - 1).clamp(0, 999999);
-        _inventoryCurrentValue = (_inventoryCurrentValue - 1).clamp(0, 999999);
-        break;
-      case DangerActionType.clearSalesHistory:
-        break;
-      case DangerActionType.deleteEverythingForSku:
-        if (targetId != null) {
-          _skus.removeWhere((s) => s.id == targetId);
-          if (_selectedSkuId == targetId) _selectedSkuId = null;
-        }
-        _totalSkuCount = (_totalSkuCount - 1).clamp(0, 999999);
-        _inventoryCurrentValue = (_inventoryCurrentValue - 1).clamp(0, 999999);
-        _lowStockAlertsCount = (_lowStockAlertsCount - 1).clamp(0, 999999);
-        break;
+  }) async {
+    if (password.trim().isEmpty) {
+      _errorMessage = 'Please enter admin password';
+      notifyListeners();
+      return false;
     }
 
+    _isLoading = true;
+    _errorMessage = null;
     notifyListeners();
-    return true;
+
+    final targetId = skuId ?? _selectedSkuId;
+
+    try {
+      switch (actionType) {
+        case DangerActionType.deleteSku:
+        case DangerActionType.deleteEverythingForSku:
+          if (targetId != null) {
+            final match = _skus.where((s) => s.id == targetId).toList();
+            if (match.isNotEmpty) {
+              await ErpApiClient.instance.delete(
+                '/api/inventory/${Uri.encodeComponent(match.first.id)}',
+              );
+            }
+            _skus.removeWhere((s) => s.id == targetId);
+            if (_selectedSkuId == targetId) {
+              _selectedSkuId = _skus.isNotEmpty ? _skus.first.id : null;
+            }
+            if (_inspectedSku?.id == targetId) {
+              _inspectedSku = null;
+            }
+          }
+          break;
+        case DangerActionType.clearSalesHistory:
+          await ErpApiClient.instance.post(
+            '/api/daybook/danger',
+            <String, dynamic>{'action': 'clearDaybookHistory'},
+          );
+          break;
+      }
+      return true;
+    } catch (e) {
+      _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
   }
 }

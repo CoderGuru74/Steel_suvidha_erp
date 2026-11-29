@@ -119,6 +119,12 @@ class _StoreSetupScreenState extends State<StoreSetupScreen> {
       final saved = await auth.saveStoreSetup(
         storeName: storeName,
         rolePin: rolePin,
+        businessCategory: _selectedBusinessType,
+        gstin: _gstController.text.trim(),
+        pan: _panController.text.trim(),
+        contactPhone: _phoneController.text.trim(),
+        cityStatePin: _cityStatePinController.text.trim(),
+        address: _addressController.text.trim(),
       );
       if (!mounted) return;
       if (!saved) {

@@ -1,7 +1,10 @@
-﻿import 'package:flutter/material.dart';
+﻿import 'dart:convert';
+import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/constants/app_colors.dart';
+import '../../../core/network/erp_api_client.dart';
 import '../../../core/utils/responsive.dart';
 import 'models/sales_models.dart';
 import 'providers/sales_dashboard_provider.dart';
@@ -24,8 +27,87 @@ class SalesDashboard extends StatelessWidget {
   }
 }
 
-class _SalesDashboardScaffold extends StatelessWidget {
+class _SalesDashboardScaffold extends StatefulWidget {
   const _SalesDashboardScaffold();
+
+  @override
+  State<_SalesDashboardScaffold> createState() =>
+      _SalesDashboardScaffoldState();
+}
+
+class _SalesDashboardScaffoldState extends State<_SalesDashboardScaffold> {
+  String _companyName = 'PixelNode';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCompanySession();
+  }
+
+  Future<void> _loadCompanySession() async {
+    String foundCompany = '';
+
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in prefs.getKeys()) {
+      final raw = prefs.get(key);
+      if (raw is String && raw.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) {
+            final map = Map<String, dynamic>.from(decoded);
+            final nestedUser = map['user'] is Map
+                ? Map<String, dynamic>.from(map['user'] as Map)
+                : map;
+
+            final candidateStore = (nestedUser['storeName'] ??
+                    nestedUser['store_name'] ??
+                    nestedUser['companyName'] ??
+                    nestedUser['company_name'] ??
+                    map['storeName'] ??
+                    map['store_name'] ??
+                    map['companyName'] ??
+                    map['company_name'] ??
+                    '')
+                .toString()
+                .trim();
+
+            if (candidateStore.isNotEmpty) {
+              foundCompany = candidateStore;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (foundCompany.isEmpty) {
+      foundCompany = (prefs.getString('store_name') ??
+              prefs.getString('storeName') ??
+              prefs.getString('company_name') ??
+              prefs.getString('companyName') ??
+              '')
+          .trim();
+    }
+
+    if (foundCompany.isNotEmpty && mounted) {
+      setState(() => _companyName = foundCompany);
+    }
+
+    try {
+      final brandingRes =
+          await ErpApiClient.instance.get('/api/admin/branding');
+      final branding = brandingRes['branding'];
+      if (branding is Map) {
+        final backendStore =
+            (branding['store_name'] ?? branding['storeName'] ?? '')
+                .toString()
+                .trim();
+        if (backendStore.isNotEmpty && mounted) {
+          setState(() => _companyName = backendStore);
+        }
+      }
+    } catch (_) {}
+  }
 
   String _headerTopTitle(SalesPanelPage page) {
     return page == SalesPanelPage.inventoryManagement
@@ -37,7 +119,7 @@ class _SalesDashboardScaffold extends StatelessWidget {
     switch (page) {
       case SalesPanelPage.storeDashboard:
       case SalesPanelPage.inventoryManagement:
-        return 'Welcome back, Rupesh!';
+        return 'Welcome back, $_companyName!';
       case SalesPanelPage.customersDashboard:
         return 'Customers dashboard';
       case SalesPanelPage.orderInvoice:
@@ -77,6 +159,7 @@ class _SalesDashboardScaffold extends StatelessWidget {
                         padding: const EdgeInsets.fromLTRB(12, 12, 0, 12),
                         child: _SalesBlackSidebar(
                           currentPage: page,
+                          companyName: _companyName,
                           onSelectPage: provider.openPage,
                           onClose: () => provider.setSidebarOpen(false),
                         ),
@@ -103,14 +186,42 @@ class _SalesDashboardScaffold extends StatelessWidget {
                                   _SalesTopHeader(
                                     topLabel: _headerTopTitle(page),
                                     mainLabel: _headerMainTitle(page),
+                                    companyName: _companyName,
                                     isGreeting: _isMainTitleGreeting(page),
-                                    showLogo: page != SalesPanelPage.orderInvoice &&
-                                        !provider.isSidebarOpen,
+                                    showLogo:
+                                        page != SalesPanelPage.orderInvoice &&
+                                            !provider.isSidebarOpen,
                                   ),
+                                  if (provider.errorMessage != null &&
+                                      provider.errorMessage!.isNotEmpty) ...[
+                                    const SizedBox(height: 10),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 8,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFFDE8E8),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: const Color(0xFFDC2626),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        provider.errorMessage!,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          color: Color(0xFF991B1B),
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                   const SizedBox(height: 14),
                                   _buildPageBody(
                                     context,
                                     provider,
+                                    _companyName,
                                     isMobile,
                                     constraints.maxHeight,
                                   ),
@@ -124,7 +235,14 @@ class _SalesDashboardScaffold extends StatelessWidget {
                   ],
                 ),
 
-                // Top-left Black Hamburger Button
+                if (provider.isLoading)
+                  const Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: LinearProgressIndicator(minHeight: 2.5),
+                  ),
+
                 if (!provider.isSidebarOpen)
                   Positioned(
                     top: 14,
@@ -154,7 +272,6 @@ class _SalesDashboardScaffold extends StatelessWidget {
                     ),
                   ),
 
-                // Mobile Drawer
                 if (provider.isSidebarOpen && isMobile)
                   Positioned.fill(
                     child: GestureDetector(
@@ -167,6 +284,7 @@ class _SalesDashboardScaffold extends StatelessWidget {
                           onTap: () {},
                           child: _SalesBlackSidebar(
                             currentPage: page,
+                            companyName: _companyName,
                             onSelectPage: (p) {
                               provider.openPage(p);
                               provider.setSidebarOpen(false);
@@ -188,6 +306,7 @@ class _SalesDashboardScaffold extends StatelessWidget {
   Widget _buildPageBody(
     BuildContext context,
     SalesDashboardProvider provider,
+    String companyName,
     bool isMobile,
     double viewportHeight,
   ) {
@@ -212,6 +331,7 @@ class _SalesDashboardScaffold extends StatelessWidget {
       case SalesPanelPage.orderInvoice:
         return _OrderInvoiceView(
           provider: provider,
+          companyName: companyName,
           isMobile: isMobile,
           viewportHeight: viewportHeight,
         );
@@ -227,12 +347,14 @@ class _SalesDashboardScaffold extends StatelessWidget {
 class _SalesTopHeader extends StatelessWidget {
   final String topLabel;
   final String mainLabel;
+  final String companyName;
   final bool isGreeting;
   final bool showLogo;
 
   const _SalesTopHeader({
     required this.topLabel,
     required this.mainLabel,
+    required this.companyName,
     required this.isGreeting,
     required this.showLogo,
   });
@@ -243,65 +365,77 @@ class _SalesTopHeader extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              topLabel,
-              style: const TextStyle(
-                fontSize: 15.5,
-                fontWeight: FontWeight.w400,
-                color: Color(0xFF6BA3D6),
-                height: 1.15,
-              ),
-            ),
-            const SizedBox(height: 2),
-            if (!isGreeting)
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
               Text(
-                mainLabel,
+                topLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 25,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w400,
+                  color: Color(0xFF6BA3D6),
                   height: 1.15,
                 ),
-              )
-            else
-              RichText(
-                text: const TextSpan(
-                  style: TextStyle(
+              ),
+              const SizedBox(height: 2),
+              if (!isGreeting)
+                Text(
+                  mainLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
                     fontSize: 25,
+                    fontWeight: FontWeight.w700,
                     color: AppColors.textPrimary,
                     height: 1.15,
                   ),
-                  children: [
-                    TextSpan(
-                      text: 'Welcome back, ',
-                      style: TextStyle(fontWeight: FontWeight.w400),
+                )
+              else
+                RichText(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  text: TextSpan(
+                    style: const TextStyle(
+                      fontSize: 25,
+                      color: AppColors.textPrimary,
+                      height: 1.15,
                     ),
-                    TextSpan(
-                      text: 'Rupesh!',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ],
+                    children: [
+                      const TextSpan(
+                        text: 'Welcome back, ',
+                        style: TextStyle(fontWeight: FontWeight.w400),
+                      ),
+                      TextSpan(
+                        text: '$companyName!',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
-        if (showLogo)
+        if (showLogo) ...[
+          const SizedBox(width: 10),
           Image.asset(
             'assets/images/logo.png',
             height: 46,
             fit: BoxFit.contain,
-            errorBuilder: (_, __, ___) => const Text(
-              'Steel suvidha',
-              style: TextStyle(
+            errorBuilder: (_, __, ___) => Text(
+              companyName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
                 fontSize: 19,
                 fontWeight: FontWeight.w700,
                 color: AppColors.textPrimary,
               ),
             ),
           ),
+        ],
       ],
     );
   }
@@ -309,11 +443,13 @@ class _SalesTopHeader extends StatelessWidget {
 
 class _SalesBlackSidebar extends StatelessWidget {
   final SalesPanelPage currentPage;
+  final String companyName;
   final ValueChanged<SalesPanelPage> onSelectPage;
   final VoidCallback onClose;
 
   const _SalesBlackSidebar({
     required this.currentPage,
+    required this.companyName,
     required this.onSelectPage,
     required this.onClose,
   });
@@ -333,17 +469,35 @@ class _SalesBlackSidebar extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: Image.asset(
-                  'assets/images/logo.png',
-                  height: 36,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, __, ___) => const Text(
-                    'Steel suvidha',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Image.asset(
+                      'assets/images/logo.png',
+                      height: 36,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => Text(
+                        companyName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                     ),
-                  ),
+                    const SizedBox(height: 2),
+                    Text(
+                      companyName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               IconButton(
@@ -438,10 +592,10 @@ class _StoreDashboardView extends StatelessWidget {
   });
 
   void _showAddCustomerDialog(BuildContext context) {
-    final companyCtrl = TextEditingController(text: 'A.B. Construction Pvt. Ltd');
-    final contactCtrl = TextEditingController(text: 'A. B. Sinha');
-    final phoneCtrl = TextEditingController(text: '9999999999');
-    final gstinCtrl = TextEditingController(text: '1223094802759');
+    final companyCtrl = TextEditingController();
+    final contactCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final gstinCtrl = TextEditingController();
 
     showDialog(
       context: context,
@@ -488,14 +642,24 @@ class _StoreDashboardView extends StatelessWidget {
               backgroundColor: const Color(0xFF2B88C6),
               foregroundColor: Colors.white,
             ),
-            onPressed: () {
-              provider.addCustomer(
+            onPressed: () async {
+              final ok = await provider.addCustomer(
                 companyName: companyCtrl.text,
                 contactPerson: contactCtrl.text,
                 phone: phoneCtrl.text,
                 gstin: gstinCtrl.text,
               );
+              if (!ctx.mounted) return;
               Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    ok
+                        ? 'Customer saved to database.'
+                        : (provider.errorMessage ?? 'Could not save customer'),
+                  ),
+                ),
+              );
             },
             child: const Text('Save Customer'),
           ),
@@ -544,145 +708,190 @@ class _StoreDashboardView extends StatelessWidget {
     );
   }
 
+  Widget _maybeExpanded({
+    required bool useExpanded,
+    required Widget child,
+  }) {
+    if (useExpanded) {
+      return Expanded(child: child);
+    }
+    return child;
+  }
+
   @override
   Widget build(BuildContext context) {
     final currentOrders = provider.allOrders.take(4).toList();
     final recentCustomers = provider.allCustomers.take(3).toList();
     final sectionHeight = (viewportHeight - 125).clamp(430.0, 660.0);
+    final useBoundedFlex = !isMobile && sectionHeight.isFinite;
 
-    final leftKpiCol = SizedBox(
-      height: isMobile ? null : sectionHeight,
-      child: Column(
-        children: [
-          Expanded(
-            child: _kpiCard(
-              title: "Today's orders",
-              count: provider.todaysOrdersCount,
-              onTap: () => provider.openPage(SalesPanelPage.orderDetails),
-            ),
+    final leftKpiCol = Column(
+      mainAxisSize: useBoundedFlex ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        _maybeExpanded(
+          useExpanded: useBoundedFlex,
+          child: _kpiCard(
+            title: "Today's orders",
+            count: provider.todaysOrdersCount,
+            onTap: () => provider.openPage(SalesPanelPage.orderDetails),
           ),
-          const SizedBox(height: 12),
-          Expanded(
-            child: _kpiCard(
-              title: 'Orders in Processing',
-              count: provider.ordersInProcessingCount,
-              onTap: () => provider.openPage(SalesPanelPage.orderDetails),
-            ),
+        ),
+        const SizedBox(height: 12),
+        _maybeExpanded(
+          useExpanded: useBoundedFlex,
+          child: _kpiCard(
+            title: 'Orders in Processing',
+            count: provider.ordersInProcessingCount,
+            onTap: () => provider.openPage(SalesPanelPage.orderDetails),
           ),
-          const SizedBox(height: 12),
-          Expanded(
-            child: _kpiCard(
-              title: 'Pending Estimates',
-              count: provider.pendingEstimatesCount,
-              onTap: () => provider.openPage(SalesPanelPage.orderInvoice),
-            ),
+        ),
+        const SizedBox(height: 12),
+        _maybeExpanded(
+          useExpanded: useBoundedFlex,
+          child: _kpiCard(
+            title: 'Pending Estimates',
+            count: provider.pendingEstimatesCount,
+            onTap: () => provider.openPage(SalesPanelPage.orderInvoice),
           ),
-          const SizedBox(height: 14),
-          SizedBox(
-            width: double.infinity,
-            height: 40,
-            child: ElevatedButton.icon(
-              onPressed: () =>
-                  provider.openPage(SalesPanelPage.inventoryManagement),
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text(
-                'Create New Order',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 14),
+        SizedBox(
+          width: double.infinity,
+          height: 40,
+          child: ElevatedButton.icon(
+            onPressed: () =>
+                provider.openPage(SalesPanelPage.inventoryManagement),
+            icon: const Icon(Icons.add, size: 16),
+            label: const Text(
+              'Create New Order',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF2B88C6),
+              foregroundColor: Colors.white,
+              elevation: 3,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
               ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF2B88C6),
-                foregroundColor: Colors.white,
-                elevation: 3,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
 
-    final middleOrdersCol = SizedBox(
-      height: isMobile ? null : sectionHeight,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Current orders',
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textPrimary,
+    final middleOrdersCol = Column(
+      mainAxisSize: useBoundedFlex ? MainAxisSize.max : MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Current orders',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textPrimary,
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
+            IconButton(
+              onPressed: provider.loadOverview,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(),
+              tooltip: 'Refresh orders',
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (currentOrders.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: _elevatedCardDecoration(),
+            child: const Text(
+              'No orders in database yet. Create an order to see it here.',
+              style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+            ),
+          )
+        else
           for (int i = 0; i < currentOrders.length; i++) ...[
             if (i > 0) const SizedBox(height: 10),
-            Expanded(
-              flex: isMobile ? 0 : 1,
+            _maybeExpanded(
+              useExpanded: useBoundedFlex,
               child: _BlueAccentOrderCard(
                 order: currentOrders[i],
                 onTap: () => provider.openInvoiceForOrder(currentOrders[i]),
               ),
             ),
           ],
-        ],
-      ),
+      ],
     );
 
-    final rightCustomersCol = SizedBox(
-      height: isMobile ? null : sectionHeight,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Recent Customers',
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textPrimary,
-            ),
+    final rightCustomersCol = Column(
+      mainAxisSize: useBoundedFlex ? MainAxisSize.max : MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Recent Customers',
+          style: TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w700,
+            color: AppColors.textPrimary,
           ),
-          const SizedBox(height: 8),
+        ),
+        const SizedBox(height: 8),
+        if (recentCustomers.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: _elevatedCardDecoration(),
+            child: const Text(
+              'No customers in database yet. Tap Add New Customer.',
+              style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+            ),
+          )
+        else
           for (int i = 0; i < recentCustomers.length; i++) ...[
             if (i > 0) const SizedBox(height: 12),
-            Expanded(
-              flex: isMobile ? 0 : 1,
+            _maybeExpanded(
+              useExpanded: useBoundedFlex,
               child: _BlueAccentCustomerCard(
                 customer: recentCustomers[i],
-                onTap: () =>
-                    provider.openPage(SalesPanelPage.customersDashboard),
+                onTap: () {
+                  provider.selectCustomer(recentCustomers[i]);
+                  provider.openPage(SalesPanelPage.customersDashboard);
+                },
               ),
             ),
           ],
-          const SizedBox(height: 14),
-          SizedBox(
-            width: double.infinity,
-            height: 40,
-            child: ElevatedButton.icon(
-              onPressed: () => _showAddCustomerDialog(context),
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text(
-                'Add New Customer',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF2B88C6),
-                foregroundColor: Colors.white,
-                elevation: 3,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
+        const SizedBox(height: 14),
+        SizedBox(
+          width: double.infinity,
+          height: 40,
+          child: ElevatedButton.icon(
+            onPressed: () => _showAddCustomerDialog(context),
+            icon: const Icon(Icons.add, size: 16),
+            label: const Text(
+              'Add New Customer',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF2B88C6),
+              foregroundColor: Colors.white,
+              elevation: 3,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
               ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
 
     if (isMobile) {
       return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           leftKpiCol,
           const SizedBox(height: 16),
@@ -693,15 +902,18 @@ class _StoreDashboardView extends StatelessWidget {
       );
     }
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(flex: 25, child: leftKpiCol),
-        const SizedBox(width: 14),
-        Expanded(flex: 39, child: middleOrdersCol),
-        const SizedBox(width: 14),
-        Expanded(flex: 36, child: rightCustomersCol),
-      ],
+    return SizedBox(
+      height: sectionHeight,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(flex: 25, child: leftKpiCol),
+          const SizedBox(width: 14),
+          Expanded(flex: 39, child: middleOrdersCol),
+          const SizedBox(width: 14),
+          Expanded(flex: 36, child: rightCustomersCol),
+        ],
+      ),
     );
   }
 }
@@ -767,14 +979,24 @@ class _CustomersDashboardView extends StatelessWidget {
               backgroundColor: const Color(0xFFDF3B47),
               foregroundColor: Colors.white,
             ),
-            onPressed: () {
-              provider.addCustomer(
+            onPressed: () async {
+              final ok = await provider.addCustomer(
                 companyName: companyCtrl.text,
                 contactPerson: contactCtrl.text,
                 phone: phoneCtrl.text,
                 gstin: gstinCtrl.text,
               );
+              if (!ctx.mounted) return;
               Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    ok
+                        ? 'Customer added to database.'
+                        : (provider.errorMessage ?? 'Could not add customer'),
+                  ),
+                ),
+              );
             },
             child: const Text('Add'),
           ),
@@ -846,21 +1068,36 @@ class _CustomersDashboardView extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 14),
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: items.length,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: isMobile ? 1 : 3,
-            crossAxisSpacing: 14,
-            mainAxisSpacing: 14,
-            childAspectRatio: isMobile ? 2.8 : 2.55,
+        if (items.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(24),
+            decoration: _elevatedCardDecoration(),
+            child: const Text(
+              'No customers found in database.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+            ),
+          )
+        else
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: items.length,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: isMobile ? 1 : 3,
+              crossAxisSpacing: 14,
+              mainAxisSpacing: 14,
+              childAspectRatio: isMobile ? 2.8 : 2.55,
+            ),
+            itemBuilder: (context, idx) => _BlueAccentCustomerCard(
+              customer: items[idx],
+              onTap: () {
+                provider.selectCustomer(items[idx]);
+                provider.openPage(SalesPanelPage.inventoryManagement);
+              },
+            ),
           ),
-          itemBuilder: (context, idx) => _BlueAccentCustomerCard(
-            customer: items[idx],
-            onTap: () => provider.openPage(SalesPanelPage.orderInvoice),
-          ),
-        ),
         const SizedBox(height: 14),
         _PaginationFooter(
           currentPage: provider.customerPage,
@@ -874,7 +1111,7 @@ class _CustomersDashboardView extends StatelessWidget {
 }
 
 /// ---------------------------------------------------------------------------
-/// 3. INVENTORY MANAGEMENT
+/// 3. INVENTORY MANAGEMENT (ORDER BUILDER)
 /// ---------------------------------------------------------------------------
 class _InventoryManagementView extends StatefulWidget {
   final SalesDashboardProvider provider;
@@ -942,6 +1179,20 @@ class _InventoryManagementViewState extends State<_InventoryManagementView> {
     _actualWeightCtrl.clear();
     _purchasePriceCtrl.clear();
     _sellingPriceCtrl.clear();
+  }
+
+  Future<void> _handleSaveOrder() async {
+    final ok = await widget.provider.createOrderFromDraftAndOpenInvoice();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Order saved to database and invoice generated.'
+              : (widget.provider.errorMessage ?? 'Could not create order'),
+        ),
+      ),
+    );
   }
 
   Widget _dropdownBox({
@@ -1012,6 +1263,8 @@ class _InventoryManagementViewState extends State<_InventoryManagementView> {
   @override
   Widget build(BuildContext context) {
     final drafts = widget.provider.draftItems;
+    final customers = widget.provider.allCustomers;
+    final selectedCust = widget.provider.selectedCustomer;
     final cardMinHeight = (widget.viewportHeight - 190).clamp(320.0, 520.0);
 
     final labels = const [
@@ -1058,6 +1311,52 @@ class _InventoryManagementViewState extends State<_InventoryManagementView> {
 
     return Column(
       children: [
+        if (customers.isNotEmpty) ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: _elevatedCardDecoration(),
+            child: Row(
+              children: [
+                const Text(
+                  'Customer: ',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: selectedCust != null &&
+                              customers.any((c) => c.id == selectedCust.id)
+                          ? selectedCust.id
+                          : customers.first.id,
+                      isExpanded: true,
+                      items: customers
+                          .map(
+                            (c) => DropdownMenuItem<String>(
+                              value: c.id,
+                              child: Text(
+                                '${c.companyName} (${c.contactPerson})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (id) {
+                        if (id == null) return;
+                        final match = customers.firstWhere((c) => c.id == id);
+                        widget.provider.selectCustomer(match);
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         Container(
           width: double.infinity,
           constraints: BoxConstraints(minHeight: cardMinHeight),
@@ -1144,13 +1443,27 @@ class _InventoryManagementViewState extends State<_InventoryManagementView> {
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          Text(
-                            'Rate: ₹${item.parsedRate}  |  ₹${item.parsedQty * item.parsedRate}',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF2B88C6),
-                            ),
+                          Row(
+                            children: [
+                              Text(
+                                'Rate: ₹${item.parsedRate}  |  ₹${item.parsedQty * item.parsedRate}',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF2B88C6),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              InkWell(
+                                onTap: () => widget.provider
+                                    .removeDraftInventoryItem(item.id),
+                                child: const Icon(
+                                  Icons.close,
+                                  size: 16,
+                                  color: Color(0xFFDC2626),
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -1185,7 +1498,7 @@ class _InventoryManagementViewState extends State<_InventoryManagementView> {
           width: 220,
           height: 36,
           child: ElevatedButton(
-            onPressed: widget.provider.createOrderFromDraftAndOpenInvoice,
+            onPressed: widget.provider.isLoading ? null : _handleSaveOrder,
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF2B88C6),
               foregroundColor: Colors.white,
@@ -1195,7 +1508,7 @@ class _InventoryManagementViewState extends State<_InventoryManagementView> {
               ),
             ),
             child: const Text(
-              'View Estimate',
+              'Save Order & View Estimate',
               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
             ),
           ),
@@ -1210,11 +1523,13 @@ class _InventoryManagementViewState extends State<_InventoryManagementView> {
 /// ---------------------------------------------------------------------------
 class _OrderInvoiceView extends StatelessWidget {
   final SalesDashboardProvider provider;
+  final String companyName;
   final bool isMobile;
   final double viewportHeight;
 
   const _OrderInvoiceView({
     required this.provider,
+    required this.companyName,
     required this.isMobile,
     required this.viewportHeight,
   });
@@ -1222,6 +1537,22 @@ class _OrderInvoiceView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final order = provider.selectedInvoiceOrder;
+
+    if (order == null) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(24),
+        decoration: _elevatedCardDecoration(),
+        child: const Text(
+          'No order selected. Create an order or tap an order card to view its invoice.',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+        ),
+      );
+    }
+
+    final storeTitle =
+        order.storeName.isNotEmpty ? order.storeName : companyName;
 
     final leftActionColumn = Column(
       children: [
@@ -1231,7 +1562,7 @@ class _OrderInvoiceView extends StatelessWidget {
           height: 40,
           child: OutlinedButton.icon(
             onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Invoice sent to printer.')),
+              SnackBar(content: Text('Sent ${order.orderCode} to printer.')),
             ),
             icon: const Icon(
               Icons.print_outlined,
@@ -1283,7 +1614,22 @@ class _OrderInvoiceView extends StatelessWidget {
           width: isMobile ? double.infinity : 250,
           height: 40,
           child: ElevatedButton(
-            onPressed: provider.sendSelectedOrderToProcessing,
+            onPressed: provider.isLoading
+                ? null
+                : () async {
+                    final ok = await provider.sendSelectedOrderToProcessing();
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          ok
+                              ? '${order.orderCode} moved to In Processing.'
+                              : (provider.errorMessage ??
+                                  'Could not update order status'),
+                        ),
+                      ),
+                    );
+                  },
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFFDF3B47),
               foregroundColor: Colors.white,
@@ -1312,7 +1658,7 @@ class _OrderInvoiceView extends StatelessWidget {
         borderRadius: BorderRadius.circular(18),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.10),
+            color: Colors.black.withValues(alpha: 0.10),
             blurRadius: 16,
             offset: const Offset(0, 6),
           ),
@@ -1329,10 +1675,10 @@ class _OrderInvoiceView extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Column(
+                  Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      const Text(
                         'Store:',
                         style: TextStyle(
                           fontSize: 13.5,
@@ -1340,48 +1686,51 @@ class _OrderInvoiceView extends StatelessWidget {
                           color: AppColors.textPrimary,
                         ),
                       ),
-                      SizedBox(height: 2),
+                      const SizedBox(height: 2),
                       Text(
-                        'Shree Ram Steel',
-                        style: TextStyle(
+                        storeTitle,
+                        style: const TextStyle(
                           fontSize: 14.5,
                           fontWeight: FontWeight.w700,
                           color: AppColors.textPrimary,
                         ),
                       ),
-                      Text(
-                        'Shree Ram Sharma',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                          color: AppColors.textPrimary,
+                      if (order.storeContact.isNotEmpty)
+                        Text(
+                          order.storeContact,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.textPrimary,
+                          ),
                         ),
-                      ),
-                      Text(
-                        'Phone : 8234813590',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                          color: AppColors.textPrimary,
+                      if (order.storePhone.isNotEmpty)
+                        Text(
+                          'Phone : ${order.storePhone}',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.textPrimary,
+                          ),
                         ),
-                      ),
-                      Text(
-                        'GSTIN : 239240975209',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                          color: AppColors.textPrimary,
+                      if (order.storeGstin.isNotEmpty)
+                        Text(
+                          'GSTIN : ${order.storeGstin}',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.textPrimary,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                   Image.asset(
                     'assets/images/logo.png',
                     height: 46,
                     fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) => const Text(
-                      'Steel suvidha',
-                      style: TextStyle(
+                    errorBuilder: (_, __, ___) => Text(
+                      storeTitle,
+                      style: const TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w700,
                       ),
@@ -1742,21 +2091,33 @@ class _OrderDetailsView extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 12),
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: orders.length,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: isMobile ? 1 : 3,
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 10,
-            childAspectRatio: isMobile ? 2.9 : 2.95,
+        if (orders.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(24),
+            decoration: _elevatedCardDecoration(),
+            child: const Text(
+              'No orders match the current filter.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+            ),
+          )
+        else
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: orders.length,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: isMobile ? 1 : 3,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 10,
+              childAspectRatio: isMobile ? 2.9 : 2.95,
+            ),
+            itemBuilder: (context, idx) => _BlueAccentOrderCard(
+              order: orders[idx],
+              onTap: () => provider.openInvoiceForOrder(orders[idx]),
+            ),
           ),
-          itemBuilder: (context, idx) => _BlueAccentOrderCard(
-            order: orders[idx],
-            onTap: () => provider.openInvoiceForOrder(orders[idx]),
-          ),
-        ),
         const SizedBox(height: 12),
         _PaginationFooter(
           currentPage: provider.orderPage,
@@ -1779,7 +2140,7 @@ BoxDecoration _elevatedCardDecoration() {
     border: Border.all(color: const Color(0xFFE2E8F0)),
     boxShadow: [
       BoxShadow(
-        color: Colors.black.withOpacity(0.06),
+        color: Colors.black.withValues(alpha: 0.06),
         blurRadius: 8,
         offset: const Offset(0, 3),
       ),
@@ -2055,7 +2416,7 @@ class _PaginationFooter extends StatelessWidget {
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.06),
+                    color: Colors.black.withValues(alpha: 0.06),
                     blurRadius: 4,
                     offset: const Offset(0, 2),
                   ),
@@ -2087,7 +2448,7 @@ class _PaginationFooter extends StatelessWidget {
               border: Border.all(color: const Color(0xFFCBD5E1)),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withOpacity(0.06),
+                  color: Colors.black.withValues(alpha: 0.06),
                   blurRadius: 4,
                   offset: const Offset(0, 2),
                 ),
