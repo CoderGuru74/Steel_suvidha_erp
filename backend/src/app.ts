@@ -1190,6 +1190,22 @@ app.post('/api/sales/orders', async (req: Request, res: Response) => {
         ]
       );
       insertedItems.push(mapSalesLineItemRow(itemRes.rows[0]));
+
+      if (item.qty > 0) {
+        await client.query(
+          `UPDATE inventory_items
+           SET stock_qty = GREATEST(0, stock_qty - $1),
+               updated_at = NOW()
+           WHERE LOWER(TRIM(name)) LIKE LOWER($2)
+              OR (LOWER(TRIM(material_type)) = LOWER($3) AND LOWER(TRIM(brand)) = LOWER($4))`,
+          [
+            item.qty,
+            `%${[item.brand, item.productType].filter(Boolean).join(' ')}%`,
+            item.productType,
+            item.brand,
+          ]
+        );
+      }
     }
 
     await client.query('COMMIT');
@@ -1561,7 +1577,7 @@ app.post('/api/processing/orders/:id/weights', async (req: Request, res: Respons
         1
       );
 
-      for (let i = 0; i < lineCount; i++) {
+      for (let i: number = 0; i < lineCount; i++) {
         const existingRow = existingLinesRes.rows[i];
         const inc =
           i < incomingLines.length && typeof incomingLines[i] === 'object' && incomingLines[i] !== null
@@ -1673,6 +1689,7 @@ app.post('/api/orders', async (req: Request, res: Response) => {
       totalAmount,
       paymentMode,
       status,
+      qty,
     } = req.body;
 
     const cleanCustomer = String(customerName || 'Walk-in Customer').trim();
@@ -1693,6 +1710,17 @@ app.post('/api/orders', async (req: Request, res: Response) => {
        RETURNING *`,
       [code, cleanCustomer, cleanCompany, cleanItems, amount, mode, normalizedStatus]
     );
+
+    const parsedQty = Number(qty);
+    if (Number.isFinite(parsedQty) && parsedQty > 0) {
+      await client.query(
+        `UPDATE inventory_items
+         SET stock_qty = GREATEST(0, stock_qty - $1),
+             updated_at = NOW()
+         WHERE LOWER(TRIM(name)) LIKE LOWER($2)`,
+        [parsedQty, `%${cleanItems}%`]
+      );
+    }
 
     const entryType =
       mode.toLowerCase().includes('credit') || mode.toLowerCase().includes('receivable')
@@ -2279,7 +2307,7 @@ app.get('/api/admin/overview', async (_req: Request, res: Response) => {
         pool.query(`
           SELECT id, sku, name, category, unit, stock_qty, reorder_level, unit_price
           FROM inventory_items
-          WHERE stock_qty <= reorder_level
+          WHERE COALESCE(stock_qty, 0) <= GREATEST(COALESCE(reorder_level, 10), 1)
           ORDER BY stock_qty ASC, id DESC
         `),
         pool.query(`
