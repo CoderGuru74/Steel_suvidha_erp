@@ -39,6 +39,18 @@ interface OtpRecord {
   expiresAt: number;
 }
 
+interface NormalizedOrderItem {
+  productType: string;
+  brand: string;
+  specification: string;
+  grade: string;
+  length: string;
+  unit: string;
+  qty: number;
+  rate: number;
+  amount: number;
+}
+
 const otpStore = new Map<string, OtpRecord>();
 
 function generateSixDigitOtp(): string {
@@ -1084,23 +1096,25 @@ app.post('/api/sales/orders', async (req: Request, res: Response) => {
     await client.query('BEGIN');
 
     let subTotal = 0;
-    const normalizedItems = rawItems.map((it: Record<string, unknown>) => {
-      const qty = Math.max(0, Number(it.qty || 0));
-      const rate = Math.max(0, Number(it.rate || 0));
-      const amount = Number((qty * rate).toFixed(2));
-      subTotal += amount;
-      return {
-        productType: String(it.productType || 'TMT Bar').trim(),
-        brand: String(it.brand || '').trim(),
-        specification: String(it.specification || '').trim(),
-        grade: String(it.grade || '').trim(),
-        length: String(it.length || '').trim(),
-        unit: String(it.unit || 'Rolls').trim(),
-        qty,
-        rate,
-        amount,
-      };
-    });
+    const normalizedItems: NormalizedOrderItem[] = rawItems.map(
+      (it: Record<string, unknown>): NormalizedOrderItem => {
+        const qty = Math.max(0, Number(it.qty || 0));
+        const rate = Math.max(0, Number(it.rate || 0));
+        const amount = Number((qty * rate).toFixed(2));
+        subTotal += amount;
+        return {
+          productType: String(it.productType || 'TMT Bar').trim(),
+          brand: String(it.brand || '').trim(),
+          specification: String(it.specification || '').trim(),
+          grade: String(it.grade || '').trim(),
+          length: String(it.length || '').trim(),
+          unit: String(it.unit || 'Rolls').trim(),
+          qty,
+          rate,
+          amount,
+        };
+      }
+    );
 
     subTotal = Number(subTotal.toFixed(2));
     const gstAmount = Number(((subTotal * gstRate) / 100).toFixed(2));
@@ -1109,7 +1123,7 @@ app.post('/api/sales/orders', async (req: Request, res: Response) => {
     const summary =
       String(body.itemsSummary || '').trim() ||
       normalizedItems
-        .map((i) => {
+        .map((i: NormalizedOrderItem) => {
           const title = [i.brand, i.productType, i.specification, i.grade]
             .filter(Boolean)
             .join(' ');
