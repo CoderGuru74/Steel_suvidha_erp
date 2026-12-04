@@ -1,11 +1,20 @@
-﻿import 'package:flutter/material.dart';
+﻿import 'dart:convert';
+import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/utils/responsive.dart';
 import '../../auth/providers/auth_provider.dart';
 import 'models/admin_models.dart';
 import 'providers/admin_dashboard_provider.dart';
+
+typedef _JsonMap = Map<String, dynamic>;
+
+const String _kAdminApiBaseUrl = String.fromEnvironment(
+  'API_BASE_URL',
+  defaultValue: 'http://127.0.0.1:4000',
+);
 
 class AdminDashboard extends StatelessWidget {
   final String title;
@@ -228,52 +237,59 @@ class _AdminHeaderBar extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Admin Dashboard',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w400,
-                color: Color(0xFF6BA3D6),
-                height: 1.15,
-              ),
-            ),
-            const SizedBox(height: 2),
-            if (!isGreeting)
-              Text(
-                headingText,
-                style: const TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary,
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Admin Dashboard',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w400,
+                  color: Color(0xFF6BA3D6),
                   height: 1.15,
                 ),
-              )
-            else
-              RichText(
-                text: TextSpan(
+              ),
+              const SizedBox(height: 2),
+              if (!isGreeting)
+                Text(
+                  headingText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 26,
+                    fontWeight: FontWeight.w700,
                     color: AppColors.textPrimary,
                     height: 1.15,
                   ),
-                  children: [
-                    TextSpan(
-                      text: greetingPrefix,
-                      style: const TextStyle(fontWeight: FontWeight.w400),
+                )
+              else
+                RichText(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  text: TextSpan(
+                    style: const TextStyle(
+                      fontSize: 26,
+                      color: AppColors.textPrimary,
+                      height: 1.15,
                     ),
-                    TextSpan(
-                      text: greetingHighlight,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ],
+                    children: [
+                      TextSpan(
+                        text: greetingPrefix,
+                        style: const TextStyle(fontWeight: FontWeight.w400),
+                      ),
+                      TextSpan(
+                        text: greetingHighlight,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
-        if (showBrandLogo)
+        if (showBrandLogo) ...[
+          const SizedBox(width: 12),
           Image.asset(
             'assets/images/logo.png',
             height: 48,
@@ -287,6 +303,7 @@ class _AdminHeaderBar extends StatelessWidget {
               ),
             ),
           ),
+        ],
       ],
     );
   }
@@ -414,9 +431,9 @@ class _AdminBlackSidebar extends StatelessWidget {
 }
 
 /// ---------------------------------------------------------------------------
-/// 1. ADMIN DASHBOARD OVERVIEW
+/// 1. ADMIN DASHBOARD OVERVIEW (LIVE DB SYNCED)
 /// ---------------------------------------------------------------------------
-class _AdminOverviewGrid extends StatelessWidget {
+class _AdminOverviewGrid extends StatefulWidget {
   final AdminDashboardProvider provider;
   final bool isMobile;
 
@@ -425,35 +442,177 @@ class _AdminOverviewGrid extends StatelessWidget {
     required this.isMobile,
   });
 
-  void _showAddStockDialog(BuildContext context) {
-    final unitsCtrl = TextEditingController(text: '10');
-    final amountCtrl = TextEditingController(text: '45000');
+  @override
+  State<_AdminOverviewGrid> createState() => _AdminOverviewGridState();
+}
 
-    showDialog(
+class _AdminOverviewGridState extends State<_AdminOverviewGrid> {
+  bool _syncing = false;
+  double? _liveTodaySale;
+  int? _liveOrderCount;
+  int? _livePendingOrders;
+  int? _liveInProcessOrders;
+  int? _liveDispatchedOrders;
+  int? _liveLowStockAlerts;
+  double? _liveCashReceived;
+  double? _liveSalesReceivable;
+  double? _liveCashPaid;
+  double? _liveExpenses;
+  List<_JsonMap> _lowStockItems = [];
+  List<_JsonMap> _liveActivities = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _syncLiveOverview();
+  }
+
+  Future<void> _syncLiveOverview() async {
+    if (_syncing) return;
+    setState(() => _syncing = true);
+    try {
+      final res = await http.get(
+        Uri.parse('$_kAdminApiBaseUrl/api/admin/overview'),
+      );
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final data = jsonDecode(res.body) as _JsonMap;
+        final rawLowList = (data['lowStockItems'] as List?) ?? const [];
+        final rawActList = (data['recentActivities'] as List?) ?? const [];
+
+        final rawLow = <_JsonMap>[];
+        for (final e in rawLowList) {
+          if (e is Map) rawLow.add(_JsonMap.from(e));
+        }
+
+        final dedupedAct = <String, _JsonMap>{};
+        for (final e in rawActList) {
+          if (e is Map) {
+            final a = _JsonMap.from(e);
+            final key = (a['order_code'] ?? a['id'] ?? '').toString().trim();
+            if (key.isNotEmpty && !dedupedAct.containsKey(key)) {
+              dedupedAct[key] = a;
+            }
+          }
+        }
+
+        if (!mounted) return;
+        setState(() {
+          _liveTodaySale =
+              double.tryParse((data['todaySale'] ?? 0).toString()) ?? 0;
+          _liveOrderCount =
+              int.tryParse((data['orderCount'] ?? 0).toString()) ?? 0;
+          _livePendingOrders =
+              int.tryParse((data['pendingOrders'] ?? 0).toString()) ?? 0;
+          _liveInProcessOrders =
+              int.tryParse((data['inProcessOrders'] ?? 0).toString()) ?? 0;
+          _liveDispatchedOrders =
+              int.tryParse((data['dispatchedOrders'] ?? 0).toString()) ?? 0;
+          _liveLowStockAlerts = int.tryParse(
+                (data['lowStockAlerts'] ?? rawLow.length).toString(),
+              ) ??
+              rawLow.length;
+          _liveCashReceived =
+              double.tryParse((data['cashReceived'] ?? 0).toString()) ?? 0;
+          _liveSalesReceivable =
+              double.tryParse((data['salesReceivable'] ?? 0).toString()) ?? 0;
+          _liveCashPaid =
+              double.tryParse((data['cashPaid'] ?? 0).toString()) ?? 0;
+          _liveExpenses =
+              double.tryParse((data['expenses'] ?? 0).toString()) ?? 0;
+          _lowStockItems = rawLow;
+          _liveActivities = dedupedAct.values.toList();
+        });
+      }
+    } catch (_) {
+      // Fall back gracefully to provider values
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
+  }
+
+  String _formatInr(double value) {
+    final rounded = value.round();
+    final str = rounded.abs().toString();
+    if (str.length <= 3) {
+      return '${rounded < 0 ? '-' : ''}₹$str';
+    }
+    final lastThree = str.substring(str.length - 3);
+    var rest = str.substring(0, str.length - 3);
+    final parts = <String>[];
+    while (rest.length > 2) {
+      parts.insert(0, rest.substring(rest.length - 2));
+      rest = rest.substring(0, rest.length - 2);
+    }
+    if (rest.isNotEmpty) parts.insert(0, rest);
+    return '${rounded < 0 ? '-' : ''}₹${parts.join(',')},$lastThree';
+  }
+
+  Future<void> _showAddStockDialog(
+    BuildContext context, {
+    String? prefillName,
+    String? prefillSku,
+  }) async {
+    final nameCtrl = TextEditingController(text: prefillName ?? '');
+    final skuCtrl = TextEditingController(text: prefillSku ?? '');
+    final qtyCtrl = TextEditingController(text: '25');
+    final reorderCtrl = TextEditingController(text: '10');
+    final priceCtrl = TextEditingController(text: '4500');
+
+    await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text(
-          'Add Stock Entry',
+          'Add / Update Stock',
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: unitsCtrl,
-              keyboardType: TextInputType.number,
-              decoration:
-                  const InputDecoration(labelText: 'Quantity (Orders/MT)'),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: amountCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Sale Value (₹)'),
-            ),
-          ],
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Product Name (e.g. Tata Tiscon TMT 12mm)',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: skuCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'SKU Code (optional, auto-generated if empty)',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: qtyCtrl,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Quantity to Add (Rolls / MT)',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: reorderCtrl,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Low Stock Reorder Alert Level',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: priceCtrl,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Unit Price (₹)',
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -466,12 +625,148 @@ class _AdminOverviewGrid extends StatelessWidget {
               foregroundColor: Colors.white,
             ),
             onPressed: () async {
-              final units = int.tryParse(unitsCtrl.text.trim()) ?? 1;
-              final amt = int.tryParse(amountCtrl.text.trim()) ?? 0;
-              await provider.addStockEntry(amt, units);
-              if (ctx.mounted) Navigator.pop(ctx);
+              final qty = double.tryParse(qtyCtrl.text.trim()) ?? 0;
+              final reorder = double.tryParse(reorderCtrl.text.trim()) ?? 10;
+              final price = double.tryParse(priceCtrl.text.trim()) ?? 0;
+              final itemName = nameCtrl.text.trim().isNotEmpty
+                  ? nameCtrl.text.trim()
+                  : 'TMT Steel Bars';
+              final sku = skuCtrl.text.trim();
+
+              if (qty <= 0) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Please enter a quantity greater than 0.'),
+                    ),
+                  );
+                }
+                return;
+              }
+
+              try {
+                final res = await http.post(
+                  Uri.parse('$_kAdminApiBaseUrl/api/admin/inventory/add-stock'),
+                  headers: {'Content-Type': 'application/json'},
+                  body: jsonEncode({
+                    'name': itemName,
+                    'sku': sku,
+                    'addQty': qty,
+                    'reorderLevel': reorder,
+                    'unitPrice': price,
+                  }),
+                );
+
+                if (res.statusCode < 200 || res.statusCode >= 300) {
+                  throw Exception('HTTP ${res.statusCode}');
+                }
+
+                await widget.provider.loadAllAdminData();
+                await _syncLiveOverview();
+
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Added $qty units of $itemName to stock.'),
+                    ),
+                  );
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Failed to add stock: $e')),
+                  );
+                }
+              }
             },
-            child: const Text('Add Stock'),
+            child: const Text('Save Stock'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showLowStockDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.warning_rounded, color: Color(0xFFF59E0B)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Low Stock Alerts (${_lowStockItems.length})',
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 440,
+          child: _lowStockItems.isEmpty
+              ? const Text(
+                  'All inventory items are currently above reorder levels.',
+                  style: TextStyle(fontSize: 13),
+                )
+              : SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final item in _lowStockItems)
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            '${item['name'] ?? 'Steel Item'} (${item['sku'] ?? ''})',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: Text(
+                            'Current: ${item['stock_qty'] ?? 0} ${item['unit'] ?? 'Rolls'}  •  Reorder at: ${item['reorder_level'] ?? 10}',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          trailing: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF2B88C6),
+                              foregroundColor: Colors.white,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 12),
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _showAddStockDialog(
+                                context,
+                                prefillName: (item['name'] ?? '').toString(),
+                                prefillSku: (item['sku'] ?? '').toString(),
+                              );
+                            },
+                            child: const Text(
+                              'Restock',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              context.go('/inventory');
+            },
+            child: const Text('Open Inventory'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
           ),
         ],
       ),
@@ -506,6 +801,8 @@ class _AdminOverviewGrid extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.w700,
@@ -550,6 +847,20 @@ class _AdminOverviewGrid extends StatelessWidget {
   }
 
   Widget _buildCashLedgerCard() {
+    final p = widget.provider;
+    final cashReceivedStr = _liveCashReceived != null
+        ? _formatInr(_liveCashReceived!)
+        : p.formattedCashReceived;
+    final salesReceivableStr = _liveSalesReceivable != null
+        ? _formatInr(_liveSalesReceivable!)
+        : p.formattedSalesReceivable;
+    final cashPaidStr = _liveCashPaid != null
+        ? _formatInr(_liveCashPaid!)
+        : p.formattedCashPaid;
+    final expensesStr = _liveExpenses != null
+        ? _formatInr(_liveExpenses!)
+        : p.formattedExpenses;
+
     return _PanelCard(
       padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 18),
       child: Column(
@@ -557,22 +868,22 @@ class _AdminOverviewGrid extends StatelessWidget {
         children: [
           _LedgerRow(
             label: 'Cash Received',
-            value: provider.formattedCashReceived,
+            value: cashReceivedStr,
           ),
           const SizedBox(height: 12),
           _LedgerRow(
             label: 'Sales Receivable',
-            value: provider.formattedSalesReceivable,
+            value: salesReceivableStr,
           ),
           const SizedBox(height: 12),
           _LedgerRow(
             label: 'Cash Paid',
-            value: provider.formattedCashPaid,
+            value: cashPaidStr,
           ),
           const SizedBox(height: 12),
           _LedgerRow(
             label: 'Expenses',
-            value: provider.formattedExpenses,
+            value: expensesStr,
           ),
         ],
       ),
@@ -580,7 +891,12 @@ class _AdminOverviewGrid extends StatelessWidget {
   }
 
   Widget _buildRecentActivityCard(BuildContext context) {
-    final visible = provider.activities.take(3).toList();
+    final provider = widget.provider;
+    final useLive = _liveActivities.isNotEmpty;
+    final visibleCount = useLive
+        ? _liveActivities.take(4).length
+        : provider.activities.take(4).length;
+
     return _PanelCard(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
       child: Column(
@@ -598,16 +914,28 @@ class _AdminOverviewGrid extends StatelessWidget {
                   color: AppColors.textPrimary,
                 ),
               ),
-              if (provider.isLoading)
+              if (provider.isLoading || _syncing)
                 const SizedBox(
                   width: 14,
                   height: 14,
                   child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                InkWell(
+                  onTap: () async {
+                    await provider.loadAllAdminData();
+                    await _syncLiveOverview();
+                  },
+                  child: const Icon(
+                    Icons.refresh_rounded,
+                    size: 16,
+                    color: Color(0xFF2B88C6),
+                  ),
                 ),
             ],
           ),
           const SizedBox(height: 8),
-          if (visible.isEmpty)
+          if (visibleCount == 0)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 8),
               child: Text(
@@ -615,8 +943,75 @@ class _AdminOverviewGrid extends StatelessWidget {
                 style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
               ),
             )
+          else if (useLive)
+            for (int i = 0; i < visibleCount; i++) ...[
+              if (i > 0) const Divider(height: 12, color: Color(0xFFE2E8F0)),
+              Builder(
+                builder: (_) {
+                  final act = _liveActivities[i];
+                  final code = (act['order_code'] ?? '').toString();
+                  final cust = (act['customer_name'] ?? '').toString();
+                  final status = (act['status'] ?? 'Pending').toString();
+                  final isDone = status.toLowerCase() == 'dispatched';
+                  final rawId = (act['id'] ?? '').toString();
+
+                  return Row(
+                    children: [
+                      Container(
+                        width: 9,
+                        height: 9,
+                        decoration: BoxDecoration(
+                          color: isDone
+                              ? const Color(0xFF15803D)
+                              : const Color(0xFF1D63ED),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        code.isNotEmpty ? code : cust,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '•  $status ($cust)',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF64748B),
+                          ),
+                        ),
+                      ),
+                      if (rawId.startsWith('LO-'))
+                        InkWell(
+                          onTap: () async {
+                            final numericId = rawId.replaceFirst('LO-', '');
+                            await provider.deleteOrder(numericId);
+                            await _syncLiveOverview();
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Deleted $code')),
+                              );
+                            }
+                          },
+                          child: const Icon(
+                            Icons.delete_outline_rounded,
+                            size: 16,
+                            color: Color(0xFFDF3B47),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ]
           else
-            for (int i = 0; i < visible.length; i++) ...[
+            for (int i = 0; i < visibleCount; i++) ...[
               if (i > 0) const Divider(height: 12, color: Color(0xFFE2E8F0)),
               Row(
                 children: [
@@ -624,7 +1019,7 @@ class _AdminOverviewGrid extends StatelessWidget {
                     width: 9,
                     height: 9,
                     decoration: BoxDecoration(
-                      color: visible[i].isCompleted
+                      color: provider.activities[i].isCompleted
                           ? const Color(0xFF2B88C6)
                           : const Color(0xFF1D63ED),
                       shape: BoxShape.circle,
@@ -632,7 +1027,7 @@ class _AdminOverviewGrid extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    visible[i].title,
+                    provider.activities[i].title,
                     style: const TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
@@ -642,7 +1037,7 @@ class _AdminOverviewGrid extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '•  ${visible[i].status}',
+                      '•  ${provider.activities[i].status}',
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 12,
@@ -650,14 +1045,17 @@ class _AdminOverviewGrid extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (visible[i].id.isNotEmpty)
+                  if (provider.activities[i].id.isNotEmpty)
                     InkWell(
                       onTap: () async {
-                        await provider.deleteOrder(visible[i].id);
+                        await provider.deleteOrder(provider.activities[i].id);
+                        await _syncLiveOverview();
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
-                              content: Text('Deleted ${visible[i].title}'),
+                              content: Text(
+                                'Deleted ${provider.activities[i].title}',
+                              ),
                             ),
                           );
                         }
@@ -692,30 +1090,43 @@ class _AdminOverviewGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final provider = widget.provider;
+
+    final todaySaleDisplay = _liveTodaySale != null
+        ? _formatInr(_liveTodaySale!)
+        : provider.formattedTodaysSale;
+    final orderCountDisplay = '${_liveOrderCount ?? provider.orderCount}';
+    final pendingDisplay = '${_livePendingOrders ?? provider.pendingOrdersTop}';
+    final inProcessDisplay =
+        '${_liveInProcessOrders ?? provider.ordersInProcess}';
+    final dispatchedDisplay =
+        '${_liveDispatchedOrders ?? provider.ordersDispatched}';
+    final lowStockCount = _liveLowStockAlerts ?? provider.lowStockAlerts;
+
     final leftColumn = Column(
       children: [
         Row(
           children: [
             Expanded(
               child: _buildKpiTile(
-                label: "Today's Sale",
-                value: provider.formattedTodaysSale,
+                label: "Total\nSale",
+                value: todaySaleDisplay,
                 onTap: () => context.go('/daybook'),
               ),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: _buildKpiTile(
-                label: 'Order Count',
-                value: '${provider.orderCount}',
+                label: 'Order\nCount',
+                value: orderCountDisplay,
                 onTap: () => context.go('/orders'),
               ),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: _buildKpiTile(
-                label: 'Pending Orders',
-                value: '${provider.pendingOrdersTop}',
+                label: 'Pending\nOrders',
+                value: pendingDisplay,
                 onTap: () => context.go('/orders'),
               ),
             ),
@@ -726,16 +1137,8 @@ class _AdminOverviewGrid extends StatelessWidget {
           children: [
             Expanded(
               child: _buildKpiTile(
-                label: 'Pending Orders',
-                value: '${provider.pendingOrdersBottom}',
-                onTap: () => context.go('/orders'),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _buildKpiTile(
                 label: 'Orders\nin Process',
-                value: '${provider.ordersInProcess}',
+                value: inProcessDisplay,
                 onTap: () => context.go('/orders'),
               ),
             ),
@@ -743,7 +1146,7 @@ class _AdminOverviewGrid extends StatelessWidget {
             Expanded(
               child: _buildKpiTile(
                 label: 'Orders\nDispatched',
-                value: '${provider.ordersDispatched}',
+                value: dispatchedDisplay,
                 onTap: () => context.go('/orders'),
               ),
             ),
@@ -751,7 +1154,7 @@ class _AdminOverviewGrid extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         InkWell(
-          onTap: () => context.go('/inventory'),
+          onTap: () => _showLowStockDialog(context),
           borderRadius: BorderRadius.circular(18),
           child: _PanelCard(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
@@ -774,7 +1177,7 @@ class _AdminOverviewGrid extends StatelessWidget {
                 ),
                 const SizedBox(width: 14),
                 Text(
-                  '${provider.lowStockAlerts}',
+                  '$lowStockCount',
                   style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
@@ -825,7 +1228,7 @@ class _AdminOverviewGrid extends StatelessWidget {
       ],
     );
 
-    if (isMobile) {
+    if (widget.isMobile) {
       return Column(
         children: [
           leftColumn,
@@ -1577,7 +1980,6 @@ class _ManageSubscriptionSection extends StatelessWidget {
         hasActive && sub.expiresAt != null ? sub.expiresAt! : now;
     final expiresAt = startsAt.add(const Duration(days: 30));
 
-    // Hook point: replace this sheet with Razorpay SDK (`razorpay_flutter`) when ready.
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1605,7 +2007,7 @@ class _ManageSubscriptionSection extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              'Billing Window : ${provider.formatDateShort(startsAt)} → ${provider.formatDateShort(expiresAt)}',
+              'Billing Window : ${provider.formatDateShort(startsAt)} -> ${provider.formatDateShort(expiresAt)}',
               style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
             ),
             if (hasActive && sub.expiresAt != null) ...[
@@ -1694,7 +2096,7 @@ class _ManageSubscriptionSection extends StatelessWidget {
             Text('Amount Paid : ₹${inv.amountInr} (${inv.status})'),
             const SizedBox(height: 4),
             Text(
-              'Validity : ${provider.formatDateShort(inv.periodStart)} → ${provider.formatDateShort(inv.periodEnd)}',
+              'Validity : ${provider.formatDateShort(inv.periodStart)} -> ${provider.formatDateShort(inv.periodEnd)}',
             ),
             const SizedBox(height: 4),
             Text(
@@ -1895,9 +2297,9 @@ class _ManageSubscriptionSection extends StatelessWidget {
           itemCount: availablePlans.length,
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: isMobile ? 1 : 3,
-            crossAxisSpacing: 14,
-            mainAxisSpacing: 14,
-            childAspectRatio: isMobile ? 2.0 : 1.4,
+            crossAxisSpacing: 12,
+            mainAxisSpacing: 12,
+            mainAxisExtent: isMobile ? 205 : 225,
           ),
           itemBuilder: (context, idx) {
             final plan = availablePlans[idx];
@@ -1914,7 +2316,7 @@ class _ManageSubscriptionSection extends StatelessWidget {
             }
 
             return _PanelCard(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1922,19 +2324,23 @@ class _ManageSubscriptionSection extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        plan.name,
-                        style: const TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary,
+                      Expanded(
+                        child: Text(
+                          plan.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.textPrimary,
+                          ),
                         ),
                       ),
                       if (isCurrent)
                         Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 3,
+                            horizontal: 8,
+                            vertical: 2,
                           ),
                           decoration: BoxDecoration(
                             color: const Color(0xFFBBF7D0),
@@ -1943,7 +2349,7 @@ class _ManageSubscriptionSection extends StatelessWidget {
                           child: const Text(
                             'ACTIVE',
                             style: TextStyle(
-                              fontSize: 9.5,
+                              fontSize: 9,
                               fontWeight: FontWeight.w700,
                               color: Color(0xFF15803D),
                             ),
@@ -1952,8 +2358,8 @@ class _ManageSubscriptionSection extends StatelessWidget {
                       else if (isQueued)
                         Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 3,
+                            horizontal: 8,
+                            vertical: 2,
                           ),
                           decoration: BoxDecoration(
                             color: const Color(0xFFDBEAFE),
@@ -1962,7 +2368,7 @@ class _ManageSubscriptionSection extends StatelessWidget {
                           child: const Text(
                             'QUEUED',
                             style: TextStyle(
-                              fontSize: 9.5,
+                              fontSize: 9,
                               fontWeight: FontWeight.w700,
                               color: Color(0xFF1D63ED),
                             ),
@@ -1972,16 +2378,20 @@ class _ManageSubscriptionSection extends StatelessWidget {
                   ),
                   Text(
                     '₹${plan.price} / month',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 20,
+                      fontSize: 18,
                       fontWeight: FontWeight.w700,
                       color: Color(0xFF2B88C6),
                     ),
                   ),
                   Text(
                     plan.staff,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 11,
+                      fontSize: 10.5,
                       fontWeight: FontWeight.w600,
                       color: AppColors.textPrimary,
                     ),
@@ -1991,13 +2401,13 @@ class _ManageSubscriptionSection extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 10.5,
+                      fontSize: 10,
                       color: AppColors.textSecondary,
                     ),
                   ),
                   SizedBox(
                     width: double.infinity,
-                    height: 34,
+                    height: 32,
                     child: ElevatedButton(
                       onPressed: provider.isLoading
                           ? null
@@ -2008,6 +2418,7 @@ class _ManageSubscriptionSection extends StatelessWidget {
                                 price: plan.price,
                               ),
                       style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
                         backgroundColor: isCurrent
                             ? const Color(0xFF15803D)
                             : const Color(0xFF2B88C6),
@@ -2018,8 +2429,10 @@ class _ManageSubscriptionSection extends StatelessWidget {
                       ),
                       child: Text(
                         buttonLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 11,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -2364,7 +2777,7 @@ class _ExportAndDangerZoneSection extends StatelessWidget {
               InkWell(
                 onTap: () => provider.toggleDataUtilitiesSubView(false),
                 child: const Text(
-                  '← Plan',
+                  '<- Plan',
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,

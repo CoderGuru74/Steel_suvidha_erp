@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import '../../../../core/network/erp_api_client.dart';
 import '../models/sales_models.dart';
 
@@ -17,6 +18,7 @@ enum OrderFilterChip {
   all('All'),
   estimateSent('Estimate Sent'),
   inProcessing('In Processing'),
+  processedWeight('Processed Weight'),
   readyForBilling('Ready for Billing');
 
   final String label;
@@ -109,8 +111,9 @@ class SalesDashboardProvider extends ChangeNotifier {
 
       if (_selectedCustomer != null) {
         final cMatch = _customers.where((c) => c.id == _selectedCustomer!.id);
-        _selectedCustomer =
-            cMatch.isNotEmpty ? cMatch.first : (_customers.isNotEmpty ? _customers.first : null);
+        _selectedCustomer = cMatch.isNotEmpty
+            ? cMatch.first
+            : (_customers.isNotEmpty ? _customers.first : null);
       } else if (_customers.isNotEmpty) {
         _selectedCustomer = _customers.first;
       }
@@ -118,8 +121,9 @@ class SalesDashboardProvider extends ChangeNotifier {
       if (_selectedInvoiceOrder != null) {
         final oMatch =
             _orders.where((o) => o.id == _selectedInvoiceOrder!.id);
-        _selectedInvoiceOrder =
-            oMatch.isNotEmpty ? oMatch.first : (_orders.isNotEmpty ? _orders.first : null);
+        _selectedInvoiceOrder = oMatch.isNotEmpty
+            ? oMatch.first
+            : (_orders.isNotEmpty ? _orders.first : null);
       } else if (_orders.isNotEmpty) {
         _selectedInvoiceOrder = _orders.first;
       }
@@ -129,6 +133,22 @@ class SalesDashboardProvider extends ChangeNotifier {
       _isLoading = false;
       notifyListeners();
     }
+  }
+
+  bool _matchesOrderFilter(SalesOrderRecord o) {
+    final st = o.statusLabel.toLowerCase();
+    return switch (_orderFilter) {
+      OrderFilterChip.all => true,
+      OrderFilterChip.estimateSent =>
+        st.contains('estimate') || st.contains('pending'),
+      OrderFilterChip.inProcessing => st.contains('in processing'),
+      OrderFilterChip.processedWeight =>
+        st.contains('processed weight') || o.measuredWeights.isNotEmpty,
+      OrderFilterChip.readyForBilling =>
+        st.contains('billing') ||
+            st.contains('processed weight') ||
+            st.contains('paid'),
+    };
   }
 
   List<SalesCustomerRecord> get pagedCustomers {
@@ -145,8 +165,7 @@ class SalesDashboardProvider extends ChangeNotifier {
             )
             .toList();
 
-    final totalPages =
-        (filtered.length / _pageSize).ceil().clamp(1, 999);
+    final totalPages = (filtered.length / _pageSize).ceil().clamp(1, 999);
     if (_customerPage > totalPages) _customerPage = 1;
     final start = ((_customerPage - 1) * _pageSize).clamp(0, filtered.length);
     final end = (start + _pageSize).clamp(0, filtered.length);
@@ -172,22 +191,13 @@ class SalesDashboardProvider extends ChangeNotifier {
   List<SalesOrderRecord> get pagedOrders {
     final q = _orderSearch.trim().toLowerCase();
     final filtered = _orders.where((o) {
-      final matchesFilter = switch (_orderFilter) {
-        OrderFilterChip.all => true,
-        OrderFilterChip.estimateSent =>
-          o.statusLabel.toLowerCase().contains('estimate') ||
-              o.statusLabel.toLowerCase().contains('pending'),
-        OrderFilterChip.inProcessing =>
-          o.statusLabel.toLowerCase().contains('processing'),
-        OrderFilterChip.readyForBilling =>
-          o.statusLabel.toLowerCase().contains('billing'),
-      };
       final matchesSearch = q.isEmpty ||
           o.orderCode.toLowerCase().contains(q) ||
           o.customerName.toLowerCase().contains(q) ||
           o.contactPerson.toLowerCase().contains(q) ||
+          o.statusLabel.toLowerCase().contains(q) ||
           o.itemsSummary.toLowerCase().contains(q);
-      return matchesFilter && matchesSearch;
+      return _matchesOrderFilter(o) && matchesSearch;
     }).toList();
 
     final totalPages = (filtered.length / _pageSize).ceil().clamp(1, 999);
@@ -200,22 +210,13 @@ class SalesDashboardProvider extends ChangeNotifier {
   int get totalOrderPages {
     final q = _orderSearch.trim().toLowerCase();
     final filteredCount = _orders.where((o) {
-      final matchesFilter = switch (_orderFilter) {
-        OrderFilterChip.all => true,
-        OrderFilterChip.estimateSent =>
-          o.statusLabel.toLowerCase().contains('estimate') ||
-              o.statusLabel.toLowerCase().contains('pending'),
-        OrderFilterChip.inProcessing =>
-          o.statusLabel.toLowerCase().contains('processing'),
-        OrderFilterChip.readyForBilling =>
-          o.statusLabel.toLowerCase().contains('billing'),
-      };
       final matchesSearch = q.isEmpty ||
           o.orderCode.toLowerCase().contains(q) ||
           o.customerName.toLowerCase().contains(q) ||
           o.contactPerson.toLowerCase().contains(q) ||
+          o.statusLabel.toLowerCase().contains(q) ||
           o.itemsSummary.toLowerCase().contains(q);
-      return matchesFilter && matchesSearch;
+      return _matchesOrderFilter(o) && matchesSearch;
     }).length;
     return (filteredCount / _pageSize).ceil().clamp(1, 999);
   }
@@ -439,5 +440,133 @@ class SalesDashboardProvider extends ChangeNotifier {
       _isLoading = false;
       notifyListeners();
     }
+  }
+
+  Future<bool> collectPaymentForSelectedOrder({
+    required String paymentMode,
+    required double amount,
+    String paymentRef = '',
+  }) async {
+    final current = _selectedInvoiceOrder;
+    if (current == null || current.id.isEmpty) return false;
+    if (amount <= 0) {
+      _errorMessage = 'Please enter a valid payment amount greater than 0.';
+      notifyListeners();
+      return false;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    final cleanMode = paymentMode.trim().isEmpty ? 'Cash' : paymentMode.trim();
+    final isCredit = cleanMode.toLowerCase().contains('credit');
+    final entryType = isCredit ? 'sales_receivable' : 'cash_received';
+    final nextStatus = isCredit ? 'Billed (Credit)' : 'Paid ($cleanMode)';
+
+    try {
+      try {
+        await ErpApiClient.instance.post('/api/daybook/collect-payment', {
+          'orderId': current.id,
+          'orderCode': current.orderCode,
+          'customerName': current.customerName,
+          'contactPerson': current.contactPerson,
+          'phone': current.phone,
+          'paymentMode': cleanMode,
+          'paymentRef': paymentRef.trim(),
+          'entryType': entryType,
+          'amount': amount,
+          'statusLabel': nextStatus,
+        });
+      } catch (_) {
+        await ErpApiClient.instance.post('/api/daybook', {
+          'entryType': entryType,
+          'title': '${current.customerName} ($cleanMode)',
+          'amount': amount,
+          'referenceCode': current.orderCode,
+        });
+      }
+
+      try {
+        await ErpApiClient.instance.patch(
+          '/api/sales/orders/${Uri.encodeComponent(current.id)}/status',
+          <String, dynamic>{
+            'statusLabel': nextStatus,
+            'paymentMode': cleanMode,
+            'paidAmount': amount,
+          },
+        );
+      } catch (_) {}
+
+      final updatedOrder = current.copyWith(
+        statusLabel: nextStatus,
+        paymentMode: cleanMode,
+        paidAmount: amount,
+      );
+      final idx = _orders.indexWhere((o) => o.id == updatedOrder.id);
+      if (idx != -1) {
+        _orders[idx] = updatedOrder;
+      }
+      _selectedInvoiceOrder = updatedOrder;
+      await loadOverview();
+      return true;
+    } catch (e) {
+      _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  String buildFullBillText(SalesOrderRecord order, String fallbackStore) {
+    final store = order.storeName.isNotEmpty ? order.storeName : fallbackStore;
+    final buf = StringBuffer()
+      ..writeln('====================================================')
+      ..writeln('FULL TAX / SALES BILL - $store')
+      ..writeln('====================================================')
+      ..writeln('Order Code   : ${order.orderCode}')
+      ..writeln('Order Date   : ${order.orderDate}')
+      ..writeln('Status Tag   : ${order.statusLabel}')
+      ..writeln(
+          'Payment Mode : ${order.paymentMode.isNotEmpty ? order.paymentMode : "Pending"}')
+      ..writeln('Paid Amount  : ₹ ${order.paidAmount.toStringAsFixed(2)}')
+      ..writeln('----------------------------------------------------')
+      ..writeln('Customer     : ${order.customerName}')
+      ..writeln('Contact      : ${order.contactPerson}')
+      ..writeln('Phone        : ${order.phone}')
+      ..writeln('GSTIN        : ${order.gstin}')
+      ..writeln('----------------------------------------------------')
+      ..writeln('ITEMS:');
+    for (final item in order.lineItems) {
+      buf.writeln(
+        '  * ${item.name} | Qty: ${item.qty} | Rate: ₹${item.rate} | Amt: ₹${item.amount}',
+      );
+    }
+    if (order.measuredWeights.isNotEmpty) {
+      buf
+        ..writeln('----------------------------------------------------')
+        ..writeln('PROCESSING TEAM MEASURED WEIGHTS:');
+      for (final w in order.measuredWeights) {
+        buf.writeln(
+          '  * ${w.productNameAndCategory}: Exact ${w.exactWeightKg} Kg (Est: ${w.estimatedLabel})'
+          '${w.notes.isNotEmpty ? " | Note: ${w.notes}" : ""}',
+        );
+      }
+      buf.writeln(
+        'Total Measured Weight: ${order.totalMeasuredWeightKg.toStringAsFixed(2)} Kg',
+      );
+    }
+    buf
+      ..writeln('----------------------------------------------------')
+      ..writeln('Sub-total    : ₹ ${order.subTotal}')
+      ..writeln('GST          : ₹ ${order.gstAmount}')
+      ..writeln('TOTAL AMOUNT : ₹ ${order.totalAmount}')
+      ..writeln('====================================================');
+    return buf.toString();
+  }
+
+  Future<void> copyBillToClipboard(String billText) async {
+    await Clipboard.setData(ClipboardData(text: billText));
   }
 }

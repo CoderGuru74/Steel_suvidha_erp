@@ -89,212 +89,301 @@ async function sendOtpEmail(toEmail: string, otp: string): Promise<void> {
 // ---------------------------------------------------------------------------
 let schemaReady = false;
 
+async function normalizeLegacyDaybookConstraints(): Promise<void> {
+  const fkRes = await pool.query(`
+    SELECT tc.constraint_name
+    FROM information_schema.table_constraints tc
+    WHERE tc.table_schema = 'public'
+      AND tc.table_name = 'daybook_entries'
+      AND tc.constraint_type = 'FOREIGN KEY'
+  `);
+
+  for (const row of fkRes.rows) {
+    const fkName = String(row.constraint_name || '');
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(fkName)) continue;
+    await pool.query(
+      `ALTER TABLE daybook_entries DROP CONSTRAINT IF EXISTS "${fkName}"`
+    );
+  }
+
+  const colsRes = await pool.query(`
+    SELECT column_name, data_type, udt_name, is_nullable, column_default
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'daybook_entries'
+      AND column_name <> 'id'
+  `);
+
+  for (const col of colsRes.rows) {
+    const colName = String(col.column_name || '');
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(colName)) continue;
+
+    if (colName.endsWith('_id')) {
+      await pool.query(
+        `ALTER TABLE daybook_entries ALTER COLUMN "${colName}" DROP NOT NULL`
+      );
+      await pool.query(
+        `ALTER TABLE daybook_entries ALTER COLUMN "${colName}" SET DEFAULT NULL`
+      );
+      await pool.query(
+        `UPDATE daybook_entries SET "${colName}" = NULL WHERE "${colName}" = 0`
+      );
+      continue;
+    }
+
+    const udt = String(col.udt_name || '').toLowerCase();
+    let fallbackSql = "''";
+    if (['int2', 'int4', 'int8', 'numeric', 'float4', 'float8'].includes(udt)) {
+      fallbackSql = '0';
+    } else if (udt === 'bool') {
+      fallbackSql = 'false';
+    } else if (udt === 'date') {
+      fallbackSql = 'CURRENT_DATE';
+    } else if (udt === 'timestamp' || udt === 'timestamptz') {
+      fallbackSql = 'NOW()';
+    } else if (udt === 'jsonb' || udt === 'json') {
+      fallbackSql = "'{}'::jsonb";
+    }
+
+    if (!col.column_default) {
+      await pool.query(
+        `ALTER TABLE daybook_entries ALTER COLUMN "${colName}" SET DEFAULT ${fallbackSql}`
+      );
+    }
+    if (String(col.is_nullable).toUpperCase() === 'NO') {
+      await pool.query(
+        `UPDATE daybook_entries SET "${colName}" = ${fallbackSql} WHERE "${colName}" IS NULL`
+      );
+      await pool.query(
+        `ALTER TABLE daybook_entries ALTER COLUMN "${colName}" DROP NOT NULL`
+      );
+    }
+  }
+}
+
 export async function ensureSchema(): Promise<void> {
   if (schemaReady) return;
 
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS users (
-      id SERIAL PRIMARY KEY,
-      full_name TEXT NOT NULL,
-      email TEXT UNIQUE NOT NULL,
-      phone TEXT DEFAULT '',
-      password_hash TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT 'Admin',
-      is_active BOOLEAN NOT NULL DEFAULT TRUE,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      store_name TEXT DEFAULT 'Steel Suvidha',
-      role_pin TEXT DEFAULT '1234'
-    );
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        full_name TEXT NOT NULL,
+        email TEXT UNIQUE NOT NULL,
+        phone TEXT DEFAULT '',
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'Admin',
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        store_name TEXT DEFAULT 'Steel Suvidha',
+        role_pin TEXT DEFAULT '1234'
+      );
 
-    CREATE TABLE IF NOT EXISTS stores (
-      id SERIAL PRIMARY KEY,
-      owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-      store_name TEXT NOT NULL,
-      gstin TEXT DEFAULT '',
-      contact_phone TEXT DEFAULT '',
-      address TEXT DEFAULT '',
-      updated_at TIMESTAMP DEFAULT NOW()
-    );
+      CREATE TABLE IF NOT EXISTS stores (
+        id SERIAL PRIMARY KEY,
+        owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        store_name TEXT NOT NULL,
+        gstin TEXT DEFAULT '',
+        contact_phone TEXT DEFAULT '',
+        address TEXT DEFAULT '',
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
 
-    CREATE TABLE IF NOT EXISTS inventory_items (
-      id SERIAL PRIMARY KEY,
-      sku TEXT UNIQUE NOT NULL,
-      name TEXT NOT NULL,
-      category TEXT NOT NULL DEFAULT 'Steel',
-      brand TEXT NOT NULL DEFAULT 'Tata Tiscon',
-      material_type TEXT NOT NULL DEFAULT 'TMT Bar',
-      specification TEXT NOT NULL DEFAULT 'Dia 12',
-      grade TEXT NOT NULL DEFAULT 'FE500D',
-      length TEXT NOT NULL DEFAULT '12m',
-      unit TEXT NOT NULL DEFAULT 'Rolls',
-      stock_qty NUMERIC(12,2) NOT NULL DEFAULT 0,
-      reorder_level NUMERIC(12,2) NOT NULL DEFAULT 10,
-      unit_price NUMERIC(12,2) NOT NULL DEFAULT 0,
-      supplier TEXT NOT NULL DEFAULT '',
-      storage_location TEXT NOT NULL DEFAULT '',
-      notes TEXT NOT NULL DEFAULT '',
-      weight_prefix TEXT NOT NULL DEFAULT '',
-      updated_at TIMESTAMP DEFAULT NOW()
-    );
+      CREATE TABLE IF NOT EXISTS inventory_items (
+        id SERIAL PRIMARY KEY,
+        sku TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'Steel',
+        brand TEXT NOT NULL DEFAULT 'Tata Tiscon',
+        material_type TEXT NOT NULL DEFAULT 'TMT Bar',
+        specification TEXT NOT NULL DEFAULT 'Dia 12',
+        grade TEXT NOT NULL DEFAULT 'FE500D',
+        length TEXT NOT NULL DEFAULT '12m',
+        unit TEXT NOT NULL DEFAULT 'Rolls',
+        stock_qty NUMERIC(12,2) NOT NULL DEFAULT 0,
+        reorder_level NUMERIC(12,2) NOT NULL DEFAULT 10,
+        unit_price NUMERIC(12,2) NOT NULL DEFAULT 0,
+        supplier TEXT NOT NULL DEFAULT '',
+        storage_location TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        weight_prefix TEXT NOT NULL DEFAULT '',
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
 
-    ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS brand TEXT NOT NULL DEFAULT 'Tata Tiscon';
-    ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS material_type TEXT NOT NULL DEFAULT 'TMT Bar';
-    ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS specification TEXT NOT NULL DEFAULT 'Dia 12';
-    ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS grade TEXT NOT NULL DEFAULT 'FE500D';
-    ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS length TEXT NOT NULL DEFAULT '12m';
-    ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS supplier TEXT NOT NULL DEFAULT '';
-    ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS storage_location TEXT NOT NULL DEFAULT '';
-    ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
-    ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS weight_prefix TEXT NOT NULL DEFAULT '';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS brand TEXT NOT NULL DEFAULT 'Tata Tiscon';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS material_type TEXT NOT NULL DEFAULT 'TMT Bar';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS specification TEXT NOT NULL DEFAULT 'Dia 12';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS grade TEXT NOT NULL DEFAULT 'FE500D';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS length TEXT NOT NULL DEFAULT '12m';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS supplier TEXT NOT NULL DEFAULT '';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS storage_location TEXT NOT NULL DEFAULT '';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
+      ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS weight_prefix TEXT NOT NULL DEFAULT '';
 
-    CREATE TABLE IF NOT EXISTS sales_customers (
-      id SERIAL PRIMARY KEY,
-      company_name TEXT NOT NULL,
-      contact_person TEXT NOT NULL,
-      phone TEXT NOT NULL DEFAULT '',
-      gstin TEXT NOT NULL DEFAULT '',
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
+      CREATE TABLE IF NOT EXISTS sales_customers (
+        id SERIAL PRIMARY KEY,
+        company_name TEXT NOT NULL,
+        contact_person TEXT NOT NULL,
+        phone TEXT NOT NULL DEFAULT '',
+        gstin TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
 
-    CREATE TABLE IF NOT EXISTS sales_orders (
-      id SERIAL PRIMARY KEY,
-      order_code TEXT NOT NULL UNIQUE,
-      customer_id INTEGER REFERENCES sales_customers(id) ON DELETE SET NULL,
-      customer_name TEXT NOT NULL,
-      contact_person TEXT NOT NULL,
-      phone TEXT NOT NULL DEFAULT '',
-      gstin TEXT NOT NULL DEFAULT '',
-      store_name TEXT NOT NULL DEFAULT 'Steel Suvidha',
-      store_contact TEXT NOT NULL DEFAULT '',
-      store_phone TEXT NOT NULL DEFAULT '',
-      store_gstin TEXT NOT NULL DEFAULT '',
-      items_summary TEXT NOT NULL DEFAULT '',
-      status_label TEXT NOT NULL DEFAULT 'Estimate Sent',
-      sub_total NUMERIC(12,2) NOT NULL DEFAULT 0,
-      gst_rate NUMERIC(5,2) NOT NULL DEFAULT 18.00,
-      gst_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
-      total_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
-      order_date DATE NOT NULL DEFAULT CURRENT_DATE,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
+      CREATE TABLE IF NOT EXISTS sales_orders (
+        id SERIAL PRIMARY KEY,
+        order_code TEXT NOT NULL UNIQUE,
+        customer_id INTEGER REFERENCES sales_customers(id) ON DELETE SET NULL,
+        customer_name TEXT NOT NULL,
+        contact_person TEXT NOT NULL,
+        phone TEXT NOT NULL DEFAULT '',
+        gstin TEXT NOT NULL DEFAULT '',
+        store_name TEXT NOT NULL DEFAULT 'Steel Suvidha',
+        store_contact TEXT NOT NULL DEFAULT '',
+        store_phone TEXT NOT NULL DEFAULT '',
+        store_gstin TEXT NOT NULL DEFAULT '',
+        items_summary TEXT NOT NULL DEFAULT '',
+        status_label TEXT NOT NULL DEFAULT 'Estimate Sent',
+        payment_mode TEXT NOT NULL DEFAULT '',
+        paid_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        sub_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+        gst_rate NUMERIC(5,2) NOT NULL DEFAULT 18.00,
+        gst_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        total_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        order_date DATE NOT NULL DEFAULT CURRENT_DATE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
 
-    CREATE TABLE IF NOT EXISTS sales_order_items (
-      id SERIAL PRIMARY KEY,
-      order_id INTEGER NOT NULL REFERENCES sales_orders(id) ON DELETE CASCADE,
-      product_type TEXT NOT NULL DEFAULT 'TMT Bar',
-      brand TEXT NOT NULL DEFAULT '',
-      specification TEXT NOT NULL DEFAULT '',
-      grade TEXT NOT NULL DEFAULT '',
-      length TEXT NOT NULL DEFAULT '',
-      unit TEXT NOT NULL DEFAULT 'Rolls',
-      qty NUMERIC(12,2) NOT NULL DEFAULT 1,
-      rate NUMERIC(12,2) NOT NULL DEFAULT 0,
-      amount NUMERIC(12,2) NOT NULL DEFAULT 0,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
+      ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS payment_mode TEXT NOT NULL DEFAULT '';
+      ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(12,2) NOT NULL DEFAULT 0;
 
-    CREATE INDEX IF NOT EXISTS idx_sales_orders_date ON sales_orders(order_date DESC);
-    CREATE INDEX IF NOT EXISTS idx_sales_orders_status ON sales_orders(status_label);
-    CREATE INDEX IF NOT EXISTS idx_sales_order_items_order_id ON sales_order_items(order_id);
+      CREATE TABLE IF NOT EXISTS sales_order_items (
+        id SERIAL PRIMARY KEY,
+        order_id INTEGER NOT NULL REFERENCES sales_orders(id) ON DELETE CASCADE,
+        product_type TEXT NOT NULL DEFAULT 'TMT Bar',
+        brand TEXT NOT NULL DEFAULT '',
+        specification TEXT NOT NULL DEFAULT '',
+        grade TEXT NOT NULL DEFAULT '',
+        length TEXT NOT NULL DEFAULT '',
+        unit TEXT NOT NULL DEFAULT 'Rolls',
+        qty NUMERIC(12,2) NOT NULL DEFAULT 1,
+        rate NUMERIC(12,2) NOT NULL DEFAULT 0,
+        amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
 
-    -- Order Processing measured weight lines per order
-    CREATE TABLE IF NOT EXISTS processing_weight_lines (
-      id SERIAL PRIMARY KEY,
-      order_code TEXT NOT NULL,
-      line_index INTEGER NOT NULL DEFAULT 0,
-      product_name_and_category TEXT NOT NULL DEFAULT 'TMT Bars X 250 Bundles',
-      estimated_label TEXT NOT NULL DEFAULT '2400Kg',
-      exact_weight_kg TEXT NOT NULL DEFAULT '',
-      notes TEXT NOT NULL DEFAULT '',
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      UNIQUE (order_code, line_index)
-    );
+      CREATE INDEX IF NOT EXISTS idx_sales_orders_date ON sales_orders(order_date DESC);
+      CREATE INDEX IF NOT EXISTS idx_sales_orders_status ON sales_orders(status_label);
+      CREATE INDEX IF NOT EXISTS idx_sales_order_items_order_id ON sales_order_items(order_id);
 
-    CREATE TABLE IF NOT EXISTS orders (
-      id SERIAL PRIMARY KEY,
-      order_code TEXT UNIQUE NOT NULL,
-      customer_name TEXT NOT NULL,
-      company_name TEXT DEFAULT '',
-      items_summary TEXT NOT NULL,
-      total_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
-      payment_mode TEXT NOT NULL DEFAULT 'Cash',
-      status TEXT NOT NULL DEFAULT 'Pending',
-      created_at TIMESTAMP DEFAULT NOW()
-    );
+      CREATE TABLE IF NOT EXISTS processing_weight_lines (
+        id SERIAL PRIMARY KEY,
+        order_code TEXT NOT NULL,
+        line_index INTEGER NOT NULL DEFAULT 0,
+        product_name_and_category TEXT NOT NULL DEFAULT 'TMT Bars X 250 Bundles',
+        estimated_label TEXT NOT NULL DEFAULT '2400Kg',
+        exact_weight_kg TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (order_code, line_index)
+      );
 
-    CREATE TABLE IF NOT EXISTS daybook_entries (
-      id SERIAL PRIMARY KEY,
-      entry_type TEXT NOT NULL DEFAULT 'cash_received',
-      title TEXT NOT NULL,
-      amount NUMERIC(12,2) NOT NULL DEFAULT 0,
-      reference_code TEXT DEFAULT '',
-      created_at TIMESTAMP DEFAULT NOW()
-    );
+      CREATE TABLE IF NOT EXISTS orders (
+        id SERIAL PRIMARY KEY,
+        order_code TEXT UNIQUE NOT NULL,
+        customer_name TEXT NOT NULL,
+        company_name TEXT DEFAULT '',
+        items_summary TEXT NOT NULL,
+        total_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        payment_mode TEXT NOT NULL DEFAULT 'Cash',
+        status TEXT NOT NULL DEFAULT 'Pending',
+        created_at TIMESTAMP DEFAULT NOW()
+      );
 
-    ALTER TABLE daybook_entries ADD COLUMN IF NOT EXISTS entry_type TEXT NOT NULL DEFAULT 'cash_received';
+      CREATE TABLE IF NOT EXISTS daybook_entries (
+        id SERIAL PRIMARY KEY,
+        entry_type TEXT NOT NULL DEFAULT 'cash_received',
+        title TEXT NOT NULL DEFAULT '',
+        company_name TEXT NOT NULL DEFAULT '',
+        order_code TEXT NOT NULL DEFAULT '',
+        amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        reference_code TEXT DEFAULT '',
+        created_at TIMESTAMP DEFAULT NOW()
+      );
 
-    CREATE TABLE IF NOT EXISTS daybook_exports (
-      id SERIAL PRIMARY KEY,
-      target_host TEXT NOT NULL,
-      target_database TEXT NOT NULL,
-      date_from TEXT DEFAULT '',
-      date_to TEXT DEFAULT '',
-      entry_count INTEGER NOT NULL DEFAULT 0,
-      payload JSONB NOT NULL DEFAULT '[]'::jsonb,
-      exported_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
+      ALTER TABLE daybook_entries ADD COLUMN IF NOT EXISTS entry_type TEXT NOT NULL DEFAULT 'cash_received';
+      ALTER TABLE daybook_entries ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT '';
+      ALTER TABLE daybook_entries ADD COLUMN IF NOT EXISTS company_name TEXT NOT NULL DEFAULT '';
+      ALTER TABLE daybook_entries ADD COLUMN IF NOT EXISTS order_code TEXT NOT NULL DEFAULT '';
+      ALTER TABLE daybook_entries ADD COLUMN IF NOT EXISTS reference_code TEXT DEFAULT '';
 
-    CREATE TABLE IF NOT EXISTS staff_members (
-      id SERIAL PRIMARY KEY,
-      full_name TEXT NOT NULL,
-      phone TEXT DEFAULT '',
-      role_label TEXT NOT NULL DEFAULT 'Sales Team',
-      is_active BOOLEAN NOT NULL DEFAULT TRUE,
-      created_at TIMESTAMP DEFAULT NOW()
-    );
+      CREATE TABLE IF NOT EXISTS daybook_exports (
+        id SERIAL PRIMARY KEY,
+        target_host TEXT NOT NULL,
+        target_database TEXT NOT NULL,
+        date_from TEXT DEFAULT '',
+        date_to TEXT DEFAULT '',
+        entry_count INTEGER NOT NULL DEFAULT 0,
+        payload JSONB NOT NULL DEFAULT '[]'::jsonb,
+        exported_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
 
-    CREATE TABLE IF NOT EXISTS subscriptions (
-      id SERIAL PRIMARY KEY,
-      user_id INTEGER UNIQUE DEFAULT 1,
-      plan_code TEXT NOT NULL DEFAULT 'none',
-      plan_name TEXT NOT NULL DEFAULT 'No Active Plan',
-      badge TEXT NOT NULL DEFAULT 'NOT PURCHASED',
-      monthly_price_inr INTEGER NOT NULL DEFAULT 0,
-      staff_panel_summary TEXT NOT NULL DEFAULT '0 Admin | 0 Sales | 0 Procurement',
-      features_summary TEXT NOT NULL DEFAULT 'Select a plan below to activate your store subscription',
-      admin_seats_limit INTEGER NOT NULL DEFAULT 1,
-      sales_seats_limit INTEGER NOT NULL DEFAULT 0,
-      procurement_seats_limit INTEGER NOT NULL DEFAULT 0,
-      starts_at TIMESTAMP,
-      expires_at TIMESTAMP,
-      queued_plan_code TEXT,
-      queued_plan_name TEXT,
-      queued_price_inr INTEGER,
-      queued_staff_summary TEXT,
-      queued_features_summary TEXT,
-      queued_starts_at TIMESTAMP,
-      queued_expires_at TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT NOW()
-    );
+      CREATE TABLE IF NOT EXISTS staff_members (
+        id SERIAL PRIMARY KEY,
+        full_name TEXT NOT NULL,
+        phone TEXT DEFAULT '',
+        role_label TEXT NOT NULL DEFAULT 'Sales Team',
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
 
-    CREATE TABLE IF NOT EXISTS subscription_invoices (
-      id SERIAL PRIMARY KEY,
-      invoice_code TEXT NOT NULL,
-      plan_name TEXT NOT NULL,
-      amount_inr INTEGER NOT NULL,
-      status TEXT NOT NULL DEFAULT 'Paid',
-      payment_gateway TEXT NOT NULL DEFAULT 'Razorpay',
-      razorpay_payment_id TEXT NOT NULL DEFAULT '',
-      store_name TEXT NOT NULL DEFAULT 'Steel Suvidha',
-      billing_period_start TIMESTAMP NOT NULL DEFAULT NOW(),
-      billing_period_end TIMESTAMP NOT NULL DEFAULT (NOW() + INTERVAL '30 days'),
-      created_at TIMESTAMP DEFAULT NOW()
-    );
-  `);
+      CREATE TABLE IF NOT EXISTS subscriptions (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER UNIQUE DEFAULT 1,
+        plan_code TEXT NOT NULL DEFAULT 'none',
+        plan_name TEXT NOT NULL DEFAULT 'No Active Plan',
+        badge TEXT NOT NULL DEFAULT 'NOT PURCHASED',
+        monthly_price_inr INTEGER NOT NULL DEFAULT 0,
+        staff_panel_summary TEXT NOT NULL DEFAULT '0 Admin | 0 Sales | 0 Procurement',
+        features_summary TEXT NOT NULL DEFAULT 'Select a plan below to activate your store subscription',
+        admin_seats_limit INTEGER NOT NULL DEFAULT 1,
+        sales_seats_limit INTEGER NOT NULL DEFAULT 0,
+        procurement_seats_limit INTEGER NOT NULL DEFAULT 0,
+        starts_at TIMESTAMP,
+        expires_at TIMESTAMP,
+        queued_plan_code TEXT,
+        queued_plan_name TEXT,
+        queued_price_inr INTEGER,
+        queued_staff_summary TEXT,
+        queued_features_summary TEXT,
+        queued_starts_at TIMESTAMP,
+        queued_expires_at TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
 
-  schemaReady = true;
+      CREATE TABLE IF NOT EXISTS subscription_invoices (
+        id SERIAL PRIMARY KEY,
+        invoice_code TEXT NOT NULL,
+        plan_name TEXT NOT NULL,
+        amount_inr INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'Paid',
+        payment_gateway TEXT NOT NULL DEFAULT 'Razorpay',
+        razorpay_payment_id TEXT NOT NULL DEFAULT '',
+        store_name TEXT NOT NULL DEFAULT 'Steel Suvidha',
+        billing_period_start TIMESTAMP NOT NULL DEFAULT NOW(),
+        billing_period_end TIMESTAMP NOT NULL DEFAULT (NOW() + INTERVAL '30 days'),
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+    `);
+
+    await normalizeLegacyDaybookConstraints();
+
+    schemaReady = true;
+  } catch (err) {
+    schemaReady = false;
+    throw err;
+  }
 }
 
 app.use(async (_req: Request, res: Response, next: NextFunction) => {
@@ -310,6 +399,19 @@ app.use(async (_req: Request, res: Response, next: NextFunction) => {
 // ---------------------------------------------------------------------------
 // HELPERS
 // ---------------------------------------------------------------------------
+function normalizeCodeKey(code: string): string {
+  return String(code || '').replace(/^Order\s+/i, '').trim().toUpperCase();
+}
+
+function parseCurrencyAmount(raw: unknown): number {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  const cleaned = String(raw ?? '')
+    .replace(/[^0-9.-]/g, '')
+    .trim();
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 function mapUserRow(row: Record<string, unknown>) {
   return {
     id: String(row.id),
@@ -333,7 +435,13 @@ function normalizeOrderStatus(rawStatus: unknown): string {
   if (lower.includes('dispatch') || lower.includes('deliver') || lower.includes('complet')) {
     return 'Dispatched';
   }
-  if (lower.includes('process') || lower.includes('weigh') || lower.includes('prepar')) {
+  if (
+    lower.includes('process') ||
+    lower.includes('progress') ||
+    lower.includes('weigh') ||
+    lower.includes('prepar') ||
+    lower.includes('billing')
+  ) {
     return 'In Process';
   }
   return 'Pending';
@@ -386,9 +494,21 @@ function mapSalesLineItemRow(r: Record<string, unknown>) {
   };
 }
 
+function mapMeasuredWeightRow(r: Record<string, unknown>) {
+  return {
+    productNameAndCategory: String(
+      r.product_name_and_category || 'TMT Bars X 250 Bundles'
+    ).trim(),
+    estimatedLabel: String(r.estimated_label || '2400Kg').trim(),
+    exactWeightKg: String(r.exact_weight_kg || '').trim(),
+    notes: String(r.notes || '').trim(),
+  };
+}
+
 function mapSalesOrderRow(
   r: Record<string, unknown>,
-  lineItems: ReturnType<typeof mapSalesLineItemRow>[] = []
+  lineItems: ReturnType<typeof mapSalesLineItemRow>[] = [],
+  measuredWeights: ReturnType<typeof mapMeasuredWeightRow>[] = []
 ) {
   const formattedDate =
     r.order_date instanceof Date
@@ -411,12 +531,15 @@ function mapSalesOrderRow(
       String(r.items_summary || '').trim() ||
       lineItems.map((i) => `${i.name} (${i.qty})`).join(', '),
     statusLabel: String(r.status_label || 'Estimate Sent'),
+    paymentMode: String(r.payment_mode || ''),
+    paidAmount: Number(r.paid_amount || 0),
     subTotal: Number(r.sub_total || 0),
     gstRate: Number(r.gst_rate ?? 18),
     gstAmount: Number(r.gst_amount || 0),
     totalAmount: Number(r.total_amount || 0),
     orderDate: formattedDate,
     lineItems,
+    measuredWeights,
   };
 }
 
@@ -813,7 +936,7 @@ app.post('/api/workspace/switch-panel', async (req: Request, res: Response) => {
 // ---------------------------------------------------------------------------
 app.get('/api/sales/overview', async (_req: Request, res: Response) => {
   try {
-    const [statsRes, ordersRes, customersRes] = await Promise.all([
+    const [statsRes, ordersRes, customersRes, weightLinesRes] = await Promise.all([
       pool.query(`
         SELECT
           COUNT(*) FILTER (WHERE order_date = CURRENT_DATE)::int AS todays_orders,
@@ -829,6 +952,9 @@ app.get('/api/sales/overview', async (_req: Request, res: Response) => {
       `),
       pool.query('SELECT * FROM sales_orders ORDER BY id DESC LIMIT 200'),
       pool.query('SELECT * FROM sales_customers ORDER BY id DESC LIMIT 200'),
+      pool.query(
+        'SELECT * FROM processing_weight_lines ORDER BY order_code ASC, line_index ASC'
+      ),
     ]);
 
     const orderRows = ordersRes.rows;
@@ -850,6 +976,19 @@ app.get('/api/sales/overview', async (_req: Request, res: Response) => {
       }
     }
 
+    const weightsByCode = new Map<string, ReturnType<typeof mapMeasuredWeightRow>[]>();
+    for (const wl of weightLinesRes.rows) {
+      const key = normalizeCodeKey(String(wl.order_code || ''));
+      if (!key) continue;
+      const mapped = mapMeasuredWeightRow(wl);
+      const hasData =
+        mapped.exactWeightKg.length > 0 || mapped.notes.length > 0;
+      if (!hasData) continue;
+      const list = weightsByCode.get(key) || [];
+      list.push(mapped);
+      weightsByCode.set(key, list);
+    }
+
     const stats = statsRes.rows[0] || {
       todays_orders: 0,
       orders_in_processing: 0,
@@ -862,9 +1001,24 @@ app.get('/api/sales/overview', async (_req: Request, res: Response) => {
         ordersInProcessing: Number(stats.orders_in_processing || 0),
         pendingEstimates: Number(stats.pending_estimates || 0),
       },
-      orders: orderRows.map((r) =>
-        mapSalesOrderRow(r, itemsByOrderId.get(Number(r.id)) || [])
-      ),
+      orders: orderRows.map((r) => {
+        const codeKey = normalizeCodeKey(String(r.order_code || ''));
+        const measured = weightsByCode.get(codeKey) || [];
+        const statusStr = String(r.status_label || 'Estimate Sent');
+        const resolvedStatus =
+          measured.length > 0 &&
+          !statusStr.toLowerCase().includes('processed weight') &&
+          !statusStr.toLowerCase().includes('paid') &&
+          !statusStr.toLowerCase().includes('billed')
+            ? 'Processed Weight'
+            : statusStr;
+
+        return mapSalesOrderRow(
+          { ...r, status_label: resolvedStatus },
+          itemsByOrderId.get(Number(r.id)) || [],
+          measured
+        );
+      }),
       customers: customersRes.rows.map(mapSalesCustomerRow),
     });
   } catch (err) {
@@ -1041,7 +1195,7 @@ app.post('/api/sales/orders', async (req: Request, res: Response) => {
     await client.query('COMMIT');
 
     res.status(201).json({
-      order: mapSalesOrderRow(orderRow, insertedItems),
+      order: mapSalesOrderRow(orderRow, insertedItems, []),
     });
   } catch (err) {
     await client.query('ROLLBACK');
@@ -1057,6 +1211,15 @@ app.patch('/api/sales/orders/:id/status', async (req: Request, res: Response) =>
   try {
     const orderId = Number(req.params.id);
     const statusLabel = String(req.body?.statusLabel || '').trim();
+    const paymentMode =
+      req.body?.paymentMode !== undefined
+        ? String(req.body.paymentMode).trim()
+        : null;
+    const paidAmount =
+      req.body?.paidAmount !== undefined && Number.isFinite(Number(req.body.paidAmount))
+        ? Number(req.body.paidAmount)
+        : null;
+
     if (!Number.isInteger(orderId) || orderId <= 0 || !statusLabel) {
       res
         .status(400)
@@ -1068,10 +1231,13 @@ app.patch('/api/sales/orders/:id/status', async (req: Request, res: Response) =>
 
     const updatedRes = await client.query(
       `UPDATE sales_orders
-       SET status_label = $1, updated_at = NOW()
-       WHERE id = $2
+       SET status_label = $1,
+           payment_mode = COALESCE($2, payment_mode),
+           paid_amount = COALESCE($3, paid_amount),
+           updated_at = NOW()
+       WHERE id = $4
        RETURNING *`,
-      [statusLabel, orderId]
+      [statusLabel, paymentMode, paidAmount, orderId]
     );
 
     if (updatedRes.rows.length === 0) {
@@ -1085,12 +1251,19 @@ app.patch('/api/sales/orders/:id/status', async (req: Request, res: Response) =>
       [orderId]
     );
 
+    const codeKey = normalizeCodeKey(String(updatedRes.rows[0].order_code || ''));
+    const weightsRes = await client.query(
+      'SELECT * FROM processing_weight_lines WHERE UPPER(order_code) = $1 ORDER BY line_index ASC',
+      [codeKey]
+    );
+
     await client.query('COMMIT');
 
     res.json({
       order: mapSalesOrderRow(
         updatedRes.rows[0],
-        itemsRes.rows.map(mapSalesLineItemRow)
+        itemsRes.rows.map(mapSalesLineItemRow),
+        weightsRes.rows.map(mapMeasuredWeightRow)
       ),
     });
   } catch (err) {
@@ -1117,19 +1290,21 @@ async function buildProcessingOrdersList() {
         'processing',
         'in progress',
         'in process',
+        'processed weight',
         'billing',
         'dispatched',
         'completed'
       )
       OR LOWER(status_label) LIKE '%processing%'
       OR LOWER(status_label) LIKE '%progress%'
+      OR LOWER(status_label) LIKE '%processed weight%'
       ORDER BY id DESC
       LIMIT 200
     `),
     pool.query(`
       SELECT *
       FROM orders
-      WHERE LOWER(TRIM(status)) IN ('in process', 'in progress', 'dispatched', 'completed')
+      WHERE LOWER(TRIM(status)) IN ('in process', 'in progress', 'processed weight', 'dispatched', 'completed')
       ORDER BY id DESC
       LIMIT 200
     `),
@@ -1158,33 +1333,35 @@ async function buildProcessingOrdersList() {
 
   const savedLinesByCode = new Map<string, Record<string, unknown>[]>();
   for (const wl of weightLinesRes.rows) {
-    const code = String(wl.order_code || '').trim();
-    if (!code) continue;
-    const list = savedLinesByCode.get(code) || [];
+    const key = normalizeCodeKey(String(wl.order_code || ''));
+    if (!key) continue;
+    const list = savedLinesByCode.get(key) || [];
     list.push(wl);
-    savedLinesByCode.set(code, list);
+    savedLinesByCode.set(key, list);
   }
 
   const seenCodes = new Set<string>();
   const combined: Array<Record<string, unknown>> = [];
 
   for (const so of salesOrdersRes.rows) {
-    const code = String(so.order_code || `ORD-${so.id}`).trim();
-    if (seenCodes.has(code)) continue;
-    seenCodes.add(code);
+    const rawCode = String(so.order_code || `ORD-${so.id}`).trim();
+    const codeKey = normalizeCodeKey(rawCode);
+    if (seenCodes.has(codeKey)) continue;
+    seenCodes.add(codeKey);
 
     const rawStatus = String(so.status_label || '').trim();
     const lowerStatus = rawStatus.toLowerCase();
     const status =
       lowerStatus === 'in progress' ||
       lowerStatus === 'in process' ||
+      lowerStatus.includes('processed weight') ||
       lowerStatus.includes('billing') ||
       lowerStatus.includes('dispatch') ||
       lowerStatus.includes('complet')
         ? 'In Progress'
         : 'Pending';
 
-    const savedLines = savedLinesByCode.get(code) || [];
+    const savedLines = savedLinesByCode.get(codeKey) || [];
     const orderItems = salesItemsByOrderId.get(Number(so.id)) || [];
 
     let weightLines: Array<Record<string, unknown>>;
@@ -1224,7 +1401,7 @@ async function buildProcessingOrdersList() {
 
     combined.push({
       id: `SO-${so.id}`,
-      orderCode: code.startsWith('Order ') ? code : `Order ${code}`,
+      orderCode: rawCode.startsWith('Order ') ? rawCode : `Order ${rawCode}`,
       status,
       timeAgo: formatTimeAgo(so.updated_at || so.created_at),
       customerName: String(so.contact_person || so.customer_name || 'Customer'),
@@ -1239,13 +1416,14 @@ async function buildProcessingOrdersList() {
   }
 
   for (const lo of legacyOrdersRes.rows) {
-    const code = String(lo.order_code || `ORD-${lo.id}`).trim();
-    if (seenCodes.has(code)) continue;
-    seenCodes.add(code);
+    const rawCode = String(lo.order_code || `ORD-${lo.id}`).trim();
+    const codeKey = normalizeCodeKey(rawCode);
+    if (seenCodes.has(codeKey)) continue;
+    seenCodes.add(codeKey);
 
     const normalized = normalizeOrderStatus(lo.status);
     const status = normalized === 'Pending' ? 'Pending' : 'In Progress';
-    const savedLines = savedLinesByCode.get(code) || [];
+    const savedLines = savedLinesByCode.get(codeKey) || [];
 
     const weightLines =
       savedLines.length > 0
@@ -1272,7 +1450,7 @@ async function buildProcessingOrdersList() {
 
     combined.push({
       id: `LO-${lo.id}`,
-      orderCode: code.startsWith('Order ') ? code : `Order ${code}`,
+      orderCode: rawCode.startsWith('Order ') ? rawCode : `Order ${rawCode}`,
       status,
       timeAgo: formatTimeAgo(lo.created_at),
       customerName: String(lo.customer_name || 'Customer'),
@@ -1301,7 +1479,11 @@ app.post('/api/processing/orders/:id/weights', async (req: Request, res: Respons
     const rawId = String(req.params.id || '').trim();
     const weights = Array.isArray(req.body?.weights) ? req.body.weights : [];
     const notes = Array.isArray(req.body?.notes) ? req.body.notes : [];
+    const incomingLines = Array.isArray(req.body?.lines) ? req.body.lines : [];
     const bodyOrderCode = String(req.body?.orderCode || '').trim();
+    const statusTag =
+      String(req.body?.statusTag || 'Processed Weight').trim() ||
+      'Processed Weight';
 
     await client.query('BEGIN');
 
@@ -1325,12 +1507,14 @@ app.post('/api/processing/orders/:id/weights', async (req: Request, res: Respons
         [salesOrderId]
       );
       if (soRes.rows.length > 0) {
-        targetOrderCode = String(soRes.rows[0].order_code || targetOrderCode);
+        if (!targetOrderCode) {
+          targetOrderCode = String(soRes.rows[0].order_code || '');
+        }
         await client.query(
           `UPDATE sales_orders
-           SET status_label = 'In Progress', updated_at = NOW()
-           WHERE id = $1`,
-          [salesOrderId]
+           SET status_label = $1, updated_at = NOW()
+           WHERE id = $2`,
+          [statusTag, salesOrderId]
         );
       }
     }
@@ -1347,39 +1531,68 @@ app.post('/api/processing/orders/:id/weights', async (req: Request, res: Respons
 
     if (targetOrderCode) {
       const cleanCode = targetOrderCode.replace(/^Order\s+/i, '').trim();
+
+      if (!salesOrderId) {
+        await client.query(
+          `UPDATE sales_orders
+           SET status_label = $1, updated_at = NOW()
+           WHERE UPPER(order_code) = UPPER($2) OR UPPER(order_code) = UPPER($3)`,
+          [statusTag, cleanCode, targetOrderCode]
+        );
+      }
+
       await client.query(
         `UPDATE orders
-         SET status = 'In Process'
-         WHERE order_code = $1 OR order_code = $2`,
-        [cleanCode, targetOrderCode]
+         SET status = $1
+         WHERE UPPER(order_code) = UPPER($2) OR UPPER(order_code) = UPPER($3)`,
+        [statusTag, cleanCode, targetOrderCode]
       );
 
       const existingLinesRes = await client.query(
-        'SELECT * FROM processing_weight_lines WHERE order_code = $1 ORDER BY line_index ASC',
+        'SELECT * FROM processing_weight_lines WHERE UPPER(order_code) = UPPER($1) ORDER BY line_index ASC',
         [cleanCode]
       );
 
       const lineCount = Math.max(
         existingLinesRes.rows.length,
+        incomingLines.length,
         weights.length,
         notes.length,
-        5
+        1
       );
 
       for (let i = 0; i < lineCount; i++) {
         const existingRow = existingLinesRes.rows[i];
+        const inc =
+          i < incomingLines.length && typeof incomingLines[i] === 'object' && incomingLines[i] !== null
+            ? (incomingLines[i] as Record<string, unknown>)
+            : null;
+
         const prodName = String(
-          existingRow?.product_name_and_category || 'TMT Bars X 250 Bundles'
-        );
-        const estLabel = String(existingRow?.estimated_label || '2400Kg');
+          inc?.productNameAndCategory ??
+            inc?.product_name_and_category ??
+            existingRow?.product_name_and_category ??
+            'TMT Bars X 250 Bundles'
+        ).trim();
+        const estLabel = String(
+          inc?.estimatedLabel ??
+            inc?.estimated_label ??
+            existingRow?.estimated_label ??
+            '2400Kg'
+        ).trim();
         const wVal =
           i < weights.length
             ? String(weights[i] ?? '').trim()
-            : String(existingRow?.exact_weight_kg || '');
+            : String(
+                inc?.exactWeightKg ??
+                  inc?.exact_weight_kg ??
+                  existingRow?.exact_weight_kg ??
+                  ''
+              ).trim();
         const nVal =
           i < notes.length
             ? String(notes[i] ?? '').trim()
-            : String(existingRow?.notes || '');
+            : String(inc?.notes ?? existingRow?.notes ?? '').trim();
 
         await client.query(
           `INSERT INTO processing_weight_lines (
@@ -1388,7 +1601,9 @@ app.post('/api/processing/orders/:id/weights', async (req: Request, res: Respons
           )
           VALUES ($1, $2, $3, $4, $5, $6, NOW())
           ON CONFLICT (order_code, line_index) DO UPDATE
-          SET exact_weight_kg = EXCLUDED.exact_weight_kg,
+          SET product_name_and_category = EXCLUDED.product_name_and_category,
+              estimated_label = EXCLUDED.estimated_label,
+              exact_weight_kg = EXCLUDED.exact_weight_kg,
               notes = EXCLUDED.notes,
               updated_at = NOW()`,
           [cleanCode, i, prodName, estLabel, wVal, nVal]
@@ -1399,7 +1614,7 @@ app.post('/api/processing/orders/:id/weights', async (req: Request, res: Respons
     await client.query('COMMIT');
 
     const orders = await buildProcessingOrdersList();
-    res.json({ ok: true, orders });
+    res.json({ ok: true, statusTag, orders });
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('POST /api/processing/orders/:id/weights error:', err);
@@ -1461,9 +1676,9 @@ app.post('/api/orders', async (req: Request, res: Response) => {
     } = req.body;
 
     const cleanCustomer = String(customerName || 'Walk-in Customer').trim();
-    const cleanCompany = String(companyName || '').trim();
+    const cleanCompany = String(companyName || cleanCustomer).trim();
     const cleanItems = String(itemsSummary || 'Steel TMT Bars').trim();
-    const amount = Number(totalAmount || 0);
+    const amount = parseCurrencyAmount(totalAmount);
     const mode = String(paymentMode || 'Cash').trim();
     const normalizedStatus = normalizeOrderStatus(status);
     const code =
@@ -1485,9 +1700,9 @@ app.post('/api/orders', async (req: Request, res: Response) => {
         : 'cash_received';
 
     await client.query(
-      `INSERT INTO daybook_entries (entry_type, title, amount, reference_code)
-       VALUES ($1, $2, $3, $4)`,
-      [entryType, `${cleanCustomer} — ${cleanItems}`, amount, code]
+      `INSERT INTO daybook_entries (entry_type, title, company_name, order_code, amount, reference_code)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [entryType, `${cleanCustomer} — ${cleanItems}`, cleanCompany, code, amount, code]
     );
 
     await client.query('COMMIT');
@@ -1659,6 +1874,68 @@ app.post('/api/inventory', async (req: Request, res: Response) => {
   }
 });
 
+app.post('/api/admin/inventory/add-stock', async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const sku = String(body.sku || '').trim();
+    const name = String(body.name || sku || 'Steel Stock').trim();
+    const addQty = Number(body.addQty ?? body.stockQty ?? body.qty ?? 0);
+    const reorderLevel =
+      body.reorderLevel !== undefined ? Number(body.reorderLevel) : 10;
+    const unitPrice =
+      body.unitPrice !== undefined ? Number(body.unitPrice) : 0;
+
+    if (!Number.isFinite(addQty) || addQty <= 0) {
+      res.status(400).json({ error: 'Stock quantity to add must be greater than 0' });
+      return;
+    }
+
+    const effectiveSku =
+      sku || `SKU-${name.replace(/[^A-Za-z0-9]+/g, '-').toUpperCase()}`;
+
+    const existing = await pool.query(
+      'SELECT * FROM inventory_items WHERE UPPER(sku) = UPPER($1) OR LOWER(name) = LOWER($2) LIMIT 1',
+      [effectiveSku, name]
+    );
+
+    if (existing.rows.length > 0) {
+      const item = existing.rows[0];
+      const updated = await pool.query(
+        `UPDATE inventory_items
+         SET stock_qty = stock_qty + $1,
+             reorder_level = CASE WHEN $2 > 0 THEN $2 ELSE reorder_level END,
+             unit_price = CASE WHEN $3 > 0 THEN $3 ELSE unit_price END,
+             updated_at = NOW()
+         WHERE id = $4
+         RETURNING *`,
+        [addQty, reorderLevel, unitPrice, item.id]
+      );
+      res.json({ ok: true, item: updated.rows[0] });
+      return;
+    }
+
+    const inserted = await pool.query(
+      `INSERT INTO inventory_items (
+        sku, name, category, unit, stock_qty, reorder_level, unit_price, updated_at
+      )
+      VALUES ($1, $2, 'Steel', 'Rolls', $3, $4, $5, NOW())
+      RETURNING *`,
+      [
+        effectiveSku,
+        name,
+        addQty,
+        reorderLevel > 0 ? reorderLevel : 10,
+        unitPrice > 0 ? unitPrice : 0,
+      ]
+    );
+
+    res.status(201).json({ ok: true, item: inserted.rows[0] });
+  } catch (err) {
+    console.error('Add stock error:', err);
+    res.status(500).json({ error: 'Failed to add stock' });
+  }
+});
+
 app.delete('/api/inventory/:id', async (req: Request, res: Response) => {
   try {
     const rawId = String(req.params.id || '').trim();
@@ -1705,13 +1982,19 @@ app.get('/api/daybook', async (_req: Request, res: Response) => {
     `);
 
     const t = totalsRes.rows[0] || {};
+    const cashReceived = Number(t.cash_received || 0);
+    const salesReceivable = Number(t.sales_receivable || 0);
+    const totalSales = Number((cashReceived + salesReceivable).toFixed(2));
+
     res.json({
       entries: entriesRes.rows,
+      totalSales,
       summary: {
-        cashReceived: Number(t.cash_received || 0),
-        salesReceivable: Number(t.sales_receivable || 0),
+        cashReceived,
+        salesReceivable,
         cashPaid: Number(t.cash_paid || 0),
         expenses: Number(t.expenses || 0),
+        totalSales,
       },
     });
   } catch (err) {
@@ -1722,22 +2005,137 @@ app.get('/api/daybook', async (_req: Request, res: Response) => {
 
 app.post('/api/daybook', async (req: Request, res: Response) => {
   try {
-    const { entryType, title, amount, referenceCode } = req.body;
-    const cleanTitle = String(title || 'Ledger Entry').trim();
-    const cleanType = String(entryType || 'cash_received').trim();
-    const numericAmount = Number(amount || 0);
+    const body = req.body || {};
+    const cleanTitle =
+      String(body.title || 'Ledger Entry').trim() || 'Ledger Entry';
+    const cleanCompany = String(
+      body.companyName || body.company_name || cleanTitle
+    ).trim();
+    const refCode = String(
+      body.referenceCode || body.reference_code || body.orderCode || body.order_code || ''
+    ).trim();
+    const rawType = String(body.entryType || body.entry_type || 'cash_received')
+      .trim()
+      .toLowerCase();
+    const allowedTypes = new Set([
+      'cash_received',
+      'sales_receivable',
+      'cash_paid',
+      'expense',
+    ]);
+    const cleanType = allowedTypes.has(rawType) ? rawType : 'cash_received';
+    const numericAmount = parseCurrencyAmount(body.amount);
 
     const inserted = await pool.query(
-      `INSERT INTO daybook_entries (entry_type, title, amount, reference_code)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO daybook_entries (entry_type, title, company_name, order_code, amount, reference_code)
+       VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING *`,
-      [cleanType, cleanTitle, numericAmount, String(referenceCode || '').trim()]
+      [cleanType, cleanTitle, cleanCompany, refCode, numericAmount, refCode]
     );
 
     res.status(201).json({ entry: inserted.rows[0] });
   } catch (err) {
     console.error('Daybook insert error:', err);
     res.status(500).json({ error: 'Failed to add daybook entry' });
+  }
+});
+
+app.post('/api/daybook/collect-payment', async (req: Request, res: Response) => {
+  const client = await pool.connect();
+  try {
+    const body = req.body || {};
+    const rawOrderId = String(body.orderId || '').replace(/^SO-/i, '').trim();
+    const orderId = /^\d+$/.test(rawOrderId) ? Number(rawOrderId) : NaN;
+    const orderCode = String(body.orderCode || '')
+      .replace(/^Order\s+/i, '')
+      .trim();
+    const customerName =
+      String(body.customerName || 'Customer').trim() || 'Customer';
+    const companyName =
+      String(body.companyName || body.company_name || customerName).trim() ||
+      customerName;
+    const paymentMode = String(body.paymentMode || 'Cash').trim() || 'Cash';
+    const paymentRef = String(body.paymentRef || '').trim();
+    const amount = parseCurrencyAmount(body.amount);
+
+    const explicitType = String(body.entryType || body.entry_type || '')
+      .trim()
+      .toLowerCase();
+    const allowedTypes = new Set([
+      'cash_received',
+      'sales_receivable',
+      'cash_paid',
+      'expense',
+    ]);
+    const isCredit =
+      paymentMode.toLowerCase().includes('credit') ||
+      paymentMode.toLowerCase().includes('receivable') ||
+      String(body.statusLabel || '').toLowerCase().includes('credit');
+    const entryType = allowedTypes.has(explicitType)
+      ? explicitType
+      : isCredit
+      ? 'sales_receivable'
+      : 'cash_received';
+
+    const statusLabel =
+      String(body.statusLabel || '').trim() ||
+      (entryType === 'sales_receivable'
+        ? 'Billed (Credit)'
+        : `Paid (${paymentMode})`);
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Payment amount must be greater than 0' });
+      return;
+    }
+
+    await client.query('BEGIN');
+
+    if (Number.isInteger(orderId) && orderId > 0) {
+      await client.query(
+        `UPDATE sales_orders
+         SET status_label = $1,
+             payment_mode = $2,
+             paid_amount = $3,
+             updated_at = NOW()
+         WHERE id = $4`,
+        [statusLabel, paymentMode, amount, orderId]
+      );
+    } else if (orderCode) {
+      await client.query(
+        `UPDATE sales_orders
+         SET status_label = $1,
+             payment_mode = $2,
+             paid_amount = $3,
+             updated_at = NOW()
+         WHERE UPPER(order_code) = UPPER($4)`,
+        [statusLabel, paymentMode, amount, orderCode]
+      );
+    }
+
+    const titleParts = [customerName, `(${paymentMode})`];
+    if (paymentRef) titleParts.push(`Ref: ${paymentRef}`);
+
+    const daybookIns = await client.query(
+      `INSERT INTO daybook_entries (entry_type, title, company_name, order_code, amount, reference_code)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING *`,
+      [entryType, titleParts.join(' '), companyName, orderCode, amount, orderCode]
+    );
+
+    await client.query('COMMIT');
+    res.status(201).json({
+      ok: true,
+      entry: daybookIns.rows[0],
+      statusLabel,
+      paymentMode,
+      paidAmount: amount,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('POST /api/daybook/collect-payment error:', err);
+    res.status(500).json({ error: 'Failed to add daybook entry' });
+  } finally {
+    client.release();
   }
 });
 
@@ -1864,54 +2262,161 @@ app.post('/api/daybook/danger', async (req: Request, res: Response) => {
 // ---------------------------------------------------------------------------
 app.get('/api/admin/overview', async (_req: Request, res: Response) => {
   try {
-    const ordersSummaryRes = await pool.query(`
-      SELECT
-        COALESCE(SUM(CASE WHEN DATE(created_at) = CURRENT_DATE THEN total_amount ELSE total_amount END), 0) AS today_sale,
-        COUNT(*)::int AS order_count,
-        COUNT(*) FILTER (WHERE LOWER(status) = 'pending')::int AS pending_orders,
-        COUNT(*) FILTER (WHERE LOWER(status) = 'in process')::int AS in_process_orders,
-        COUNT(*) FILTER (WHERE LOWER(status) = 'dispatched')::int AS dispatched_orders
-      FROM orders
-    `);
+    const [salesRowsRes, legacyRowsRes, lowStockRes, daybookRes, storeRes] =
+      await Promise.all([
+        pool.query(`
+          SELECT id, order_code, customer_name, status_label, total_amount, created_at
+          FROM sales_orders
+          ORDER BY id DESC
+          LIMIT 300
+        `),
+        pool.query(`
+          SELECT id, order_code, customer_name, status, total_amount, created_at
+          FROM orders
+          ORDER BY id DESC
+          LIMIT 300
+        `),
+        pool.query(`
+          SELECT id, sku, name, category, unit, stock_qty, reorder_level, unit_price
+          FROM inventory_items
+          WHERE stock_qty <= reorder_level
+          ORDER BY stock_qty ASC, id DESC
+        `),
+        pool.query(`
+          SELECT
+            COUNT(*)::int AS entry_count,
+            COALESCE(SUM(CASE WHEN entry_type = 'cash_received' THEN amount ELSE 0 END), 0) AS cash_received,
+            COALESCE(SUM(CASE WHEN entry_type = 'sales_receivable' THEN amount ELSE 0 END), 0) AS sales_receivable,
+            COALESCE(SUM(CASE WHEN entry_type = 'cash_paid' THEN amount ELSE 0 END), 0) AS cash_paid,
+            COALESCE(SUM(CASE WHEN entry_type = 'expense' THEN amount ELSE 0 END), 0) AS expenses
+          FROM daybook_entries
+        `),
+        pool.query(
+          'SELECT store_name FROM stores ORDER BY id DESC LIMIT 1'
+        ),
+      ]);
 
-    const lowStockRes = await pool.query(`
-      SELECT COUNT(*)::int AS low_stock_alerts
-      FROM inventory_items
-      WHERE stock_qty <= reorder_level
-    `);
+    const seenByCode = new Map<
+      string,
+      {
+        id: string;
+        orderCode: string;
+        customerName: string;
+        bucket: 'Pending' | 'In Process' | 'Dispatched';
+        rawStatus: string;
+        totalAmount: number;
+        createdAt: unknown;
+      }
+    >();
 
-    const daybookRes = await pool.query(`
-      SELECT
-        COALESCE(SUM(CASE WHEN entry_type = 'cash_received' THEN amount ELSE 0 END), 0) AS cash_received,
-        COALESCE(SUM(CASE WHEN entry_type = 'sales_receivable' THEN amount ELSE 0 END), 0) AS sales_receivable,
-        COALESCE(SUM(CASE WHEN entry_type = 'cash_paid' THEN amount ELSE 0 END), 0) AS cash_paid,
-        COALESCE(SUM(CASE WHEN entry_type = 'expense' THEN amount ELSE 0 END), 0) AS expenses
-      FROM daybook_entries
-    `);
+    for (const r of salesRowsRes.rows) {
+      const code = String(r.order_code || `SO-${r.id}`).trim();
+      const key = normalizeCodeKey(code) || `SO-${r.id}`;
+      const rawStatus = String(r.status_label || 'Pending').trim();
+      const lower = rawStatus.toLowerCase();
 
-    const recentRes = await pool.query(`
-      SELECT id, order_code, customer_name, status, total_amount, created_at
-      FROM orders
-      ORDER BY id DESC
-      LIMIT 5
-    `);
+      let bucket: 'Pending' | 'In Process' | 'Dispatched' = 'Pending';
+      if (
+        lower.includes('dispatch') ||
+        lower.includes('deliver') ||
+        lower.includes('complet')
+      ) {
+        bucket = 'Dispatched';
+      } else if (
+        lower.includes('process') ||
+        lower.includes('progress') ||
+        lower.includes('weigh') ||
+        lower.includes('billing')
+      ) {
+        bucket = 'In Process';
+      }
 
-    const o = ordersSummaryRes.rows[0] || {};
+      seenByCode.set(key, {
+        id: `SO-${r.id}`,
+        orderCode: code,
+        customerName: String(r.customer_name || 'Customer'),
+        bucket,
+        rawStatus,
+        totalAmount: Number(r.total_amount || 0),
+        createdAt: r.created_at,
+      });
+    }
+
+    for (const r of legacyRowsRes.rows) {
+      const code = String(r.order_code || `ORD-${r.id}`).trim();
+      const key = normalizeCodeKey(code) || `ORD-${r.id}`;
+      if (seenByCode.has(key)) continue;
+
+      const normalized = normalizeOrderStatus(r.status);
+      const bucket: 'Pending' | 'In Process' | 'Dispatched' =
+        normalized === 'Dispatched'
+          ? 'Dispatched'
+          : normalized === 'In Process'
+          ? 'In Process'
+          : 'Pending';
+
+      seenByCode.set(key, {
+        id: `LO-${r.id}`,
+        orderCode: code,
+        customerName: String(r.customer_name || 'Customer'),
+        bucket,
+        rawStatus: String(r.status || normalized),
+        totalAmount: Number(r.total_amount || 0),
+        createdAt: r.created_at,
+      });
+    }
+
+    const unifiedOrders = Array.from(seenByCode.values());
+    let ordersSum = 0;
+    let pendingOrders = 0;
+    let inProcessOrders = 0;
+    let dispatchedOrders = 0;
+
+    for (const item of unifiedOrders) {
+      ordersSum += item.totalAmount;
+      if (item.bucket === 'Dispatched') {
+        dispatchedOrders += 1;
+      } else if (item.bucket === 'In Process') {
+        inProcessOrders += 1;
+      } else {
+        pendingOrders += 1;
+      }
+    }
+
     const d = daybookRes.rows[0] || {};
-    const l = lowStockRes.rows[0] || {};
+    const cashReceived = Number(d.cash_received || 0);
+    const salesReceivable = Number(d.sales_receivable || 0);
+    const daybookEntryCount = Number(d.entry_count || 0);
+    const daybookSalesTotal = Number((cashReceived + salesReceivable).toFixed(2));
+    const exactSaleTotal =
+      daybookEntryCount > 0 ? daybookSalesTotal : Number(ordersSum.toFixed(2));
+
+    const storeName =
+      String(storeRes.rows[0]?.store_name || '').trim() || 'Steel Suvidha';
 
     res.json({
-      todaySale: Number(o.today_sale || 0),
-      orderCount: Number(o.order_count || 0),
-      pendingOrders: Number(o.pending_orders || 0),
-      inProcessOrders: Number(o.in_process_orders || 0),
-      dispatchedOrders: Number(o.dispatched_orders || 0),
-      lowStockAlerts: Number(l.low_stock_alerts || 0),
-      cashReceived: Number(d.cash_received || 0),
-      salesReceivable: Number(d.sales_receivable || 0),
+      storeName,
+      todaySale: exactSaleTotal,
+      totalSale: exactSaleTotal,
+      orderCount: unifiedOrders.length,
+      pendingOrders,
+      inProcessOrders,
+      dispatchedOrders,
+      lowStockAlerts: lowStockRes.rows.length,
+      lowStockItems: lowStockRes.rows,
+      cashReceived,
+      salesReceivable,
       cashPaid: Number(d.cash_paid || 0),
       expenses: Number(d.expenses || 0),
-      recentActivities: recentRes.rows,
+      recentActivities: unifiedOrders.slice(0, 10).map((o) => ({
+        id: o.id,
+        order_code: o.orderCode,
+        customer_name: o.customerName,
+        status: o.bucket,
+        raw_status: o.rawStatus,
+        total_amount: o.totalAmount,
+        created_at: o.createdAt,
+      })),
     });
   } catch (err) {
     console.error('Admin overview error:', err);

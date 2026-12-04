@@ -1,4 +1,8 @@
-﻿import 'package:flutter/material.dart';
+﻿import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import '../../../core/constants/app_colors.dart';
@@ -27,6 +31,222 @@ class DaybookDashboard extends StatelessWidget {
   }
 }
 
+String _resolveCompanyName(DaybookManagementProvider controller) {
+  try {
+    final dynamic dyn = controller;
+    final candidates = [
+      dyn.companyName,
+      dyn.storeName,
+      dyn.activeStoreName,
+    ];
+    for (final c in candidates) {
+      if (c != null) {
+        final s = c.toString().trim();
+        if (s.isNotEmpty) return s;
+      }
+    }
+  } catch (_) {}
+  return 'Steel Suvidha';
+}
+
+String? _extractDateKey(DaybookOrderEntry order) {
+  final raw = '${order.timestampLabel} ${order.orderCode} ${order.referenceCode}';
+  final match = RegExp(r'\b(\d{4}-\d{2}-\d{2})\b').firstMatch(raw);
+  if (match != null) return match.group(1);
+  final slashMatch = RegExp(r'\b(\d{2}/\d{2}/\d{4})\b').firstMatch(raw);
+  if (slashMatch != null) return slashMatch.group(1);
+  return null;
+}
+
+List<DaybookOrderEntry> _applyDateFilter(
+  DaybookManagementProvider controller,
+) {
+  final base = List<DaybookOrderEntry>.from(controller.filteredOrders);
+  final from = controller.dateFrom?.trim();
+  final to = controller.dateTo?.trim();
+
+  if ((from == null || from.isEmpty) && (to == null || to.isEmpty)) {
+    return base;
+  }
+
+  return base.where((order) {
+    final key = _extractDateKey(order);
+    if (key == null) return true;
+    if (from != null && from.isNotEmpty && key.compareTo(from) < 0) {
+      return false;
+    }
+    if (to != null && to.isNotEmpty && key.compareTo(to) > 0) {
+      return false;
+    }
+    return true;
+  }).toList();
+}
+
+String _escapePdfText(String input) {
+  final asciiSafe = input.replaceAll(RegExp(r'[^\x20-\x7E]'), '-');
+  return asciiSafe
+      .replaceAll('\\', '\\\\')
+      .replaceAll('(', '\\(')
+      .replaceAll(')', '\\)');
+}
+
+String _escapeXml(String input) {
+  return input
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&apos;');
+}
+
+Uint8List _buildFullPdfBytes(
+  DaybookManagementProvider controller,
+  List<DaybookOrderEntry> orders,
+) {
+  final company = _resolveCompanyName(controller);
+  final lines = <String>[
+    '$company - FULL DAYBOOK REPORT',
+    'Date Range: ${controller.dateFrom ?? "All"} to ${controller.dateTo ?? "All"}',
+    'Total Sales: ${controller.totalSalesFormatted} | Orders (Items): ${controller.ordersInItems} | Orders (Tonns): ${controller.ordersInTonnsFormatted}',
+    'Cash Received: ${controller.cashSalesTopFormatted} | Sales Receivable: ${controller.cashSalesBottomFormatted}',
+    '--------------------------------------------------------------------------------',
+  ];
+
+  for (final o in orders) {
+    lines.add(
+      '${o.orderCode} | ${o.companyName} | ${o.customerName} | ${o.statusLabel} | ${o.amountLabel}',
+    );
+    for (final line in o.lines) {
+      lines.add('   - ${line.itemLabel} (${line.qtyLabel})');
+    }
+  }
+
+  final streamBuf = StringBuffer()
+    ..writeln('BT')
+    ..writeln('/F1 10 Tf')
+    ..writeln('36 800 Td')
+    ..writeln('14 TL');
+
+  for (int i = 0; i < lines.length; i++) {
+    final escaped = _escapePdfText(lines[i]);
+    if (i == 0) {
+      streamBuf.writeln('($escaped) Tj');
+    } else {
+      streamBuf.writeln('T* ($escaped) Tj');
+    }
+  }
+
+  streamBuf.writeln('ET');
+  final contentStream = streamBuf.toString();
+  final contentLength = latin1.encode(contentStream).length;
+
+  final obj1 = '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
+  final obj2 = '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n';
+  final obj3 =
+      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n';
+  final obj4 =
+      '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n';
+  final obj5 =
+      '5 0 obj\n<< /Length $contentLength >>\nstream\n$contentStream\nendstream\nendobj\n';
+
+  final header = '%PDF-1.4\n';
+  final objects = [obj1, obj2, obj3, obj4, obj5];
+
+  final offsets = <int>[0];
+  int currentOffset = latin1.encode(header).length;
+  for (final obj in objects) {
+    offsets.add(currentOffset);
+    currentOffset += latin1.encode(obj).length;
+  }
+
+  final xrefStart = currentOffset;
+  final xrefBuf = StringBuffer()
+    ..writeln('xref')
+    ..writeln('0 ${objects.length + 1}')
+    ..writeln('0000000000 65535 f ');
+
+  for (int i = 1; i < offsets.length; i++) {
+    xrefBuf.writeln('${offsets[i].toString().padLeft(10, '0')} 00000 n ');
+  }
+
+  final trailer = StringBuffer()
+    ..writeln('trailer')
+    ..writeln('<< /Size ${objects.length + 1} /Root 1 0 R >>')
+    ..writeln('startxref')
+    ..writeln('$xrefStart')
+    ..writeln('%%EOF');
+
+  return Uint8List.fromList(latin1.encode('$header${objects.join()}$xrefBuf$trailer'));
+}
+
+String _buildFullXlsxContent(
+  DaybookManagementProvider controller,
+  List<DaybookOrderEntry> orders,
+) {
+  final company = _escapeXml(_resolveCompanyName(controller));
+  final sb = StringBuffer()
+    ..writeln('<?xml version="1.0"?>')
+    ..writeln('<?mso-application progid="Excel.Sheet"?>')
+    ..writeln('<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"')
+    ..writeln(' xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">')
+    ..writeln(' <Worksheet ss:Name="Daybook">')
+    ..writeln('  <Table>')
+    ..writeln('   <Row><Cell><Data ss:Type="String">Company</Data></Cell><Cell><Data ss:Type="String">$company</Data></Cell></Row>')
+    ..writeln('   <Row><Cell><Data ss:Type="String">Total Sales</Data></Cell><Cell><Data ss:Type="String">${_escapeXml(controller.totalSalesFormatted)}</Data></Cell></Row>')
+    ..writeln('   <Row><Cell><Data ss:Type="String">Cash Received</Data></Cell><Cell><Data ss:Type="String">${_escapeXml(controller.cashSalesTopFormatted)}</Data></Cell></Row>')
+    ..writeln('   <Row><Cell><Data ss:Type="String">Sales Receivable</Data></Cell><Cell><Data ss:Type="String">${_escapeXml(controller.cashSalesBottomFormatted)}</Data></Cell></Row>')
+    ..writeln('   <Row><Cell><Data ss:Type="String">Orders (Tonns)</Data></Cell><Cell><Data ss:Type="String">${_escapeXml(controller.ordersInTonnsFormatted)}</Data></Cell></Row>')
+    ..writeln('   <Row/>')
+    ..writeln('   <Row>')
+    ..writeln('    <Cell><Data ss:Type="String">Order Code</Data></Cell>')
+    ..writeln('    <Cell><Data ss:Type="String">Company Name</Data></Cell>')
+    ..writeln('    <Cell><Data ss:Type="String">Customer Name</Data></Cell>')
+    ..writeln('    <Cell><Data ss:Type="String">Status</Data></Cell>')
+    ..writeln('    <Cell><Data ss:Type="String">Amount</Data></Cell>')
+    ..writeln('   </Row>');
+
+  for (final o in orders) {
+    sb
+      ..writeln('   <Row>')
+      ..writeln('    <Cell><Data ss:Type="String">${_escapeXml(o.orderCode)}</Data></Cell>')
+      ..writeln('    <Cell><Data ss:Type="String">${_escapeXml(o.companyName)}</Data></Cell>')
+      ..writeln('    <Cell><Data ss:Type="String">${_escapeXml(o.customerName)}</Data></Cell>')
+      ..writeln('    <Cell><Data ss:Type="String">${_escapeXml(o.statusLabel)}</Data></Cell>')
+      ..writeln('    <Cell><Data ss:Type="String">${_escapeXml(o.amountLabel)}</Data></Cell>')
+      ..writeln('   </Row>');
+  }
+
+  sb
+    ..writeln('  </Table>')
+    ..writeln(' </Worksheet>')
+    ..writeln('</Workbook>');
+
+  return sb.toString();
+}
+
+Future<String> _saveExportFile({
+  required String fileName,
+  required List<int> bytes,
+}) async {
+  final candidates = <String>[
+    '/storage/emulated/0/Download/$fileName',
+    '${Directory.systemTemp.path}${Platform.pathSeparator}$fileName',
+  ];
+
+  for (final path in candidates) {
+    try {
+      final file = File(path);
+      await file.parent.create(recursive: true);
+      await file.writeAsBytes(bytes, flush: true);
+      if (await file.exists()) {
+        return file.path;
+      }
+    } catch (_) {}
+  }
+
+  return fileName;
+}
+
 class _DaybookDashboardScaffold extends StatelessWidget {
   const _DaybookDashboardScaffold();
 
@@ -34,6 +254,7 @@ class _DaybookDashboardScaffold extends StatelessWidget {
   Widget build(BuildContext context) {
     final controller = context.watch<DaybookManagementProvider>();
     final bool isMobile = Responsive.isMobile(context);
+    final companyName = _resolveCompanyName(controller);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -43,24 +264,27 @@ class _DaybookDashboardScaffold extends StatelessWidget {
             final horizontalPad = controller.isSidebarOpen && !isMobile
                 ? 20.0
                 : (isMobile ? 12.0 : 58.0);
-            final availHeight =
-                (constraints.maxHeight - 28).clamp(460.0, 1200.0);
 
             return Stack(
               children: [
                 Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (controller.isSidebarOpen && !isMobile)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(12, 12, 0, 12),
-                        child: _DaybookBlackSidebar(
-                          currentPage: controller.currentPage,
-                          onSelectPage: (page) {
-                            controller.openPage(page);
-                            controller.setSidebarOpen(false);
-                          },
-                          onClose: () => controller.setSidebarOpen(false),
+                        child: SizedBox(
+                          height: (constraints.maxHeight - 24)
+                              .clamp(320.0, 900.0),
+                          child: _DaybookBlackSidebar(
+                            companyName: companyName,
+                            currentPage: controller.currentPage,
+                            onSelectPage: (page) {
+                              controller.openPage(page);
+                              controller.setSidebarOpen(false);
+                            },
+                            onClose: () => controller.setSidebarOpen(false),
+                          ),
                         ),
                       ),
                     Expanded(
@@ -69,44 +293,38 @@ class _DaybookDashboardScaffold extends StatelessWidget {
                           horizontalPad,
                           12,
                           isMobile ? 12 : 24,
-                          14,
+                          20,
                         ),
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(minHeight: availHeight),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              _DaybookTopHeader(
-                                showLogo: !controller.isSidebarOpen,
-                                onTitleTap: () {
-                                  controller.openPage(DaybookSubPage.overview);
-                                  controller.loadDaybook();
-                                },
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _DaybookTopHeader(
+                              companyName: companyName,
+                              showLogo: !controller.isSidebarOpen,
+                              onTitleTap: () {
+                                controller.openPage(DaybookSubPage.overview);
+                                controller.loadDaybook();
+                              },
+                            ),
+                            const SizedBox(height: 12),
+                            if (controller.currentPage ==
+                                DaybookSubPage.overview)
+                              _DaybookOverviewBody(
+                                controller: controller,
+                                isMobile: isMobile,
+                              )
+                            else
+                              _DaybookDeletionBody(
+                                controller: controller,
+                                isMobile: isMobile,
                               ),
-                              const SizedBox(height: 12),
-                              if (controller.currentPage ==
-                                  DaybookSubPage.overview)
-                                _DaybookOverviewBody(
-                                  controller: controller,
-                                  isMobile: isMobile,
-                                  bodyHeight:
-                                      (availHeight - 74).clamp(400.0, 760.0),
-                                )
-                              else
-                                _DaybookDeletionBody(
-                                  controller: controller,
-                                  isMobile: isMobile,
-                                  bodyHeight:
-                                      (availHeight - 74).clamp(360.0, 680.0),
-                                ),
-                            ],
-                          ),
+                          ],
                         ),
                       ),
                     ),
                   ],
                 ),
-
                 if (!controller.isSidebarOpen)
                   Positioned(
                     top: 12,
@@ -135,7 +353,6 @@ class _DaybookDashboardScaffold extends StatelessWidget {
                       ),
                     ),
                   ),
-
                 if (controller.isSidebarOpen && isMobile)
                   Positioned.fill(
                     child: GestureDetector(
@@ -147,6 +364,7 @@ class _DaybookDashboardScaffold extends StatelessWidget {
                         child: GestureDetector(
                           onTap: () {},
                           child: _DaybookBlackSidebar(
+                            companyName: companyName,
                             currentPage: controller.currentPage,
                             onSelectPage: (page) {
                               controller.openPage(page);
@@ -168,10 +386,12 @@ class _DaybookDashboardScaffold extends StatelessWidget {
 }
 
 class _DaybookTopHeader extends StatelessWidget {
+  final String companyName;
   final bool showLogo;
   final VoidCallback onTitleTap;
 
   const _DaybookTopHeader({
+    required this.companyName,
     required this.showLogo,
     required this.onTitleTap,
   });
@@ -182,68 +402,68 @@ class _DaybookTopHeader extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        InkWell(
-          onTap: onTitleTap,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Daybook Management',
-                style: TextStyle(
-                  fontSize: 15.5,
-                  fontWeight: FontWeight.w400,
-                  color: Color(0xFF6BA3D6),
-                  height: 1.15,
-                ),
-              ),
-              const SizedBox(height: 2),
-              RichText(
-                text: const TextSpan(
+        Expanded(
+          child: InkWell(
+            onTap: onTitleTap,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Daybook Management',
                   style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w400,
+                    color: Color(0xFF6BA3D6),
+                    height: 1.15,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  companyName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
                     fontSize: 25,
+                    fontWeight: FontWeight.w700,
                     color: AppColors.textPrimary,
                     height: 1.15,
                   ),
-                  children: [
-                    TextSpan(
-                      text: 'Welcome back, ',
-                      style: TextStyle(fontWeight: FontWeight.w400),
-                    ),
-                    TextSpan(
-                      text: 'Rupesh!',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ],
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
-        if (showLogo)
+        if (showLogo) ...[
+          const SizedBox(width: 12),
           Image.asset(
             'assets/images/logo.png',
             height: 46,
             fit: BoxFit.contain,
-            errorBuilder: (_, __, ___) => const Text(
-              'Steel suvidha',
-              style: TextStyle(
+            errorBuilder: (_, __, ___) => Text(
+              companyName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
                 fontSize: 19,
                 fontWeight: FontWeight.w700,
                 color: AppColors.textPrimary,
               ),
             ),
           ),
+        ],
       ],
     );
   }
 }
 
 class _DaybookBlackSidebar extends StatelessWidget {
+  final String companyName;
   final DaybookSubPage currentPage;
   final ValueChanged<DaybookSubPage> onSelectPage;
   final VoidCallback onClose;
 
   const _DaybookBlackSidebar({
+    required this.companyName,
     required this.currentPage,
     required this.onSelectPage,
     required this.onClose,
@@ -268,9 +488,11 @@ class _DaybookBlackSidebar extends StatelessWidget {
                   'assets/images/logo.png',
                   height: 36,
                   fit: BoxFit.contain,
-                  errorBuilder: (_, __, ___) => const Text(
-                    'Steel suvidha',
-                    style: TextStyle(
+                  errorBuilder: (_, __, ___) => Text(
+                    companyName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.w700,
                     ),
@@ -344,47 +566,55 @@ class _DaybookBlackSidebar extends StatelessWidget {
 class _DaybookOverviewBody extends StatelessWidget {
   final DaybookManagementProvider controller;
   final bool isMobile;
-  final double bodyHeight;
 
   const _DaybookOverviewBody({
     required this.controller,
     required this.isMobile,
-    required this.bodyHeight,
   });
 
-  Future<void> _showExportPreviewDialog(
-    BuildContext context, {
-    required String title,
-    required String content,
-    required String formatBadge,
-  }) async {
-    await controller.copyReportToClipboard(content);
-    if (!context.mounted) return;
+  Future<void> _handlePrintDaybook(
+    BuildContext context,
+    List<DaybookOrderEntry> orders,
+  ) async {
+    final company = _resolveCompanyName(controller);
+    try {
+      await const MethodChannel('flutter/printing').invokeMethod<void>('print');
+    } catch (_) {}
 
+    if (!context.mounted) return;
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            Expanded(
-              child: Text(
-                title,
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              ),
-            ),
-            Chip(
-              label: Text(formatBadge, style: const TextStyle(fontSize: 11)),
-            ),
-          ],
+        title: Text(
+          '$company — Print Daybook (${orders.length} Orders)',
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
         ),
         content: SizedBox(
-          width: 480,
+          width: 520,
           child: SingleChildScrollView(
-            child: SelectableText(
-              content,
-              style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Total Sales: ${controller.totalSalesFormatted} | Cash Received: ${controller.cashSalesTopFormatted} | Sales Receivable: ${controller.cashSalesBottomFormatted}',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Divider(height: 16),
+                for (final o in orders)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      '${o.orderCode} • ${o.companyName} (${o.customerName}) • ${o.statusLabel} • ${o.amountLabel}',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
@@ -394,6 +624,46 @@ class _DaybookOverviewBody extends StatelessWidget {
             child: const Text('Close'),
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _handleDownloadPdf(
+    BuildContext context,
+    List<DaybookOrderEntry> orders,
+  ) async {
+    final slug = _resolveCompanyName(controller)
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+    final bytes = _buildFullPdfBytes(controller, orders);
+    final savedPath = await _saveExportFile(
+      fileName: '${slug}_daybook_full.pdf',
+      bytes: bytes,
+    );
+
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('PDF downloaded (${orders.length} orders): $savedPath')),
+    );
+  }
+
+  Future<void> _handleDownloadXlsx(
+    BuildContext context,
+    List<DaybookOrderEntry> orders,
+  ) async {
+    final slug = _resolveCompanyName(controller)
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+    final xml = _buildFullXlsxContent(controller, orders);
+    final savedPath = await _saveExportFile(
+      fileName: '${slug}_daybook_full.xlsx',
+      bytes: utf8.encode(xml),
+    );
+
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('XLSX downloaded (${orders.length} orders): $savedPath'),
       ),
     );
   }
@@ -470,6 +740,7 @@ class _DaybookOverviewBody extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: _daybookCardDecoration(),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
@@ -509,6 +780,7 @@ class _DaybookOverviewBody extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: _daybookCardDecoration(),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
@@ -576,7 +848,7 @@ class _DaybookOverviewBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final orders = controller.filteredOrders;
+    final orders = _applyDateFilter(controller);
 
     final topRowKpis = Row(
       children: [
@@ -604,6 +876,7 @@ class _DaybookOverviewBody extends StatelessWidget {
     );
 
     final lowerLeftExports = Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _DateSelectField(
@@ -627,12 +900,7 @@ class _DaybookOverviewBody extends StatelessWidget {
             color: AppColors.textPrimary,
           ),
           label: 'Print Daybook',
-          onTap: () => _showExportPreviewDialog(
-            context,
-            title: 'Print Daybook (Copied to Clipboard)',
-            content: controller.buildPlainTextReport(),
-            formatBadge: 'PRINT / TEXT',
-          ),
+          onTap: () => _handlePrintDaybook(context, orders),
         ),
         const SizedBox(height: 8),
         _exportActionButton(
@@ -652,12 +920,7 @@ class _DaybookOverviewBody extends StatelessWidget {
             color: Color(0xFFDC2626),
           ),
           label: 'Export in .PDF',
-          onTap: () => _showExportPreviewDialog(
-            context,
-            title: 'Daybook PDF Payload (Copied to Clipboard)',
-            content: controller.buildPdfDocumentText(),
-            formatBadge: '.PDF',
-          ),
+          onTap: () => _handleDownloadPdf(context, orders),
         ),
         const SizedBox(height: 8),
         _exportActionButton(
@@ -667,17 +930,13 @@ class _DaybookOverviewBody extends StatelessWidget {
             color: Color(0xFF15803D),
           ),
           label: 'Export in .xlsx',
-          onTap: () => _showExportPreviewDialog(
-            context,
-            title: 'Daybook Spreadsheet XML (Copied to Clipboard)',
-            content: controller.buildSpreadsheetXml(),
-            formatBadge: '.XLSX',
-          ),
+          onTap: () => _handleDownloadXlsx(context, orders),
         ),
       ],
     );
 
     final lowerMiddleCashAndDelete = Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _cashKpiCard(
@@ -718,6 +977,7 @@ class _DaybookOverviewBody extends StatelessWidget {
     );
 
     final rightOrdersColumn = Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SizedBox(
@@ -762,6 +1022,7 @@ class _DaybookOverviewBody extends StatelessWidget {
             padding: const EdgeInsets.all(24),
             decoration: _daybookCardDecoration(),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
                   controller.errorMessage ?? 'No daybook entries in database yet.',
@@ -790,6 +1051,7 @@ class _DaybookOverviewBody extends StatelessWidget {
 
     if (isMobile) {
       return Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           topRowKpis,
           const SizedBox(height: 14),
@@ -802,35 +1064,33 @@ class _DaybookOverviewBody extends StatelessWidget {
       );
     }
 
-    return SizedBox(
-      height: bodyHeight,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            flex: 64,
-            child: Column(
-              children: [
-                topRowKpis,
-                const SizedBox(height: 12),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(flex: 52, child: lowerLeftExports),
-                    const SizedBox(width: 12),
-                    Expanded(flex: 48, child: lowerMiddleCashAndDelete),
-                  ],
-                ),
-              ],
-            ),
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          flex: 64,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              topRowKpis,
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(flex: 52, child: lowerLeftExports),
+                  const SizedBox(width: 12),
+                  Expanded(flex: 48, child: lowerMiddleCashAndDelete),
+                ],
+              ),
+            ],
           ),
-          const SizedBox(width: 22),
-          Expanded(
-            flex: 36,
-            child: rightOrdersColumn,
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(width: 22),
+        Expanded(
+          flex: 36,
+          child: rightOrdersColumn,
+        ),
+      ],
     );
   }
 }
@@ -846,144 +1106,147 @@ class _DaybookOrderSummaryCard extends StatelessWidget {
       decoration: _daybookCardDecoration(radius: 14),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(14),
-        child: Row(
-          children: [
-            Container(width: 5, height: 124, color: const Color(0xFF2B88C6)),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            order.companyName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+        child: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(width: 5, color: const Color(0xFF2B88C6)),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              order.companyName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            order.orderCode,
                             style: const TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,
                               color: AppColors.textPrimary,
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 6),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFBBF7D0),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              order.statusLabel,
+                              style: const TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF166534),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                for (final line in order.lines)
+                                  Text(
+                                    '${line.itemLabel}    ${line.qtyLabel}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      color: AppColors.textPrimary,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                order.customerName,
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textPrimary,
+                                  height: 1.3,
+                                ),
+                              ),
+                              if (order.phone.isNotEmpty)
+                                Text(
+                                  order.phone,
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    color: AppColors.textPrimary,
+                                    height: 1.3,
+                                  ),
+                                ),
+                              if (order.referenceCode.isNotEmpty)
+                                Text(
+                                  order.referenceCode,
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    color: AppColors.textPrimary,
+                                    height: 1.3,
+                                  ),
+                                ),
+                              Text(
+                                order.amountLabel,
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textPrimary,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                      if (order.timestampLabel.isNotEmpty) ...[
+                        const SizedBox(height: 4),
                         Text(
-                          order.orderCode,
+                          order.timestampLabel,
                           style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w600,
                             color: AppColors.textPrimary,
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFBBF7D0),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            order.statusLabel,
-                            style: const TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF166534),
-                            ),
-                          ),
-                        ),
                       ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              for (final line in order.lines)
-                                Text(
-                                  '${line.itemLabel}    ${line.qtyLabel}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 10.5,
-                                    color: AppColors.textPrimary,
-                                    height: 1.35,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(
-                              order.customerName,
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.textPrimary,
-                                height: 1.3,
-                              ),
-                            ),
-                            if (order.phone.isNotEmpty)
-                              Text(
-                                order.phone,
-                                style: const TextStyle(
-                                  fontSize: 10,
-                                  color: AppColors.textPrimary,
-                                  height: 1.3,
-                                ),
-                              ),
-                            if (order.referenceCode.isNotEmpty)
-                              Text(
-                                order.referenceCode,
-                                style: const TextStyle(
-                                  fontSize: 10,
-                                  color: AppColors.textPrimary,
-                                  height: 1.3,
-                                ),
-                              ),
-                            Text(
-                              order.amountLabel,
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.textPrimary,
-                                height: 1.3,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    if (order.timestampLabel.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        order.timestampLabel,
-                        style: const TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
                     ],
-                  ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -993,12 +1256,10 @@ class _DaybookOrderSummaryCard extends StatelessWidget {
 class _DaybookDeletionBody extends StatelessWidget {
   final DaybookManagementProvider controller;
   final bool isMobile;
-  final double bodyHeight;
 
   const _DaybookDeletionBody({
     required this.controller,
     required this.isMobile,
-    required this.bodyHeight,
   });
 
   void _openConfirmDialog(BuildContext context, DaybookDangerAction action) {
@@ -1271,6 +1532,7 @@ class _DaybookDeletionBody extends StatelessWidget {
 
     if (isMobile) {
       return Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           deletionCard,
           const SizedBox(height: 18),
@@ -1279,18 +1541,15 @@ class _DaybookDeletionBody extends StatelessWidget {
       );
     }
 
-    return SizedBox(
-      height: bodyHeight,
-      child: Padding(
-        padding: const EdgeInsets.only(top: 42, left: 32, right: 32),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(flex: 46, child: deletionCard),
-            const SizedBox(width: 48),
-            Expanded(flex: 50, child: dangerZoneCard),
-          ],
-        ),
+    return Padding(
+      padding: const EdgeInsets.only(top: 24, left: 24, right: 24),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(flex: 46, child: deletionCard),
+          const SizedBox(width: 48),
+          Expanded(flex: 50, child: dangerZoneCard),
+        ],
       ),
     );
   }
@@ -1328,6 +1587,7 @@ class _DateSelectField extends StatelessWidget {
   Widget build(BuildContext context) {
     final safeValue = items.contains(value) ? value : null;
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(

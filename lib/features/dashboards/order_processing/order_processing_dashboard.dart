@@ -93,6 +93,8 @@ class _ProcessingDashboardScaffoldState
             final viewportSize =
                 Size(constraints.maxWidth, constraints.maxHeight);
             final fabOffset = _resolveOffset(viewportSize);
+            final minScrollHeight =
+                (constraints.maxHeight - 36).clamp(0.0, double.infinity);
 
             return Stack(
               children: [
@@ -121,7 +123,7 @@ class _ProcessingDashboardScaffoldState
                         ),
                         child: ConstrainedBox(
                           constraints: BoxConstraints(
-                            minHeight: constraints.maxHeight - 36,
+                            minHeight: minScrollHeight,
                           ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -132,6 +134,8 @@ class _ProcessingDashboardScaffoldState
                                 children: [
                                   _ProcessingHeaderBar(
                                     showLogo: !provider.isSidebarOpen,
+                                    isDetailView: provider.isDetailView,
+                                    onBackTap: provider.backToOrdersList,
                                     onTitleTap: () {
                                       provider.backToOrdersList();
                                       provider.loadOrders();
@@ -228,10 +232,14 @@ class _ProcessingDashboardScaffoldState
 
 class _ProcessingHeaderBar extends StatelessWidget {
   final bool showLogo;
+  final bool isDetailView;
+  final VoidCallback onBackTap;
   final VoidCallback onTitleTap;
 
   const _ProcessingHeaderBar({
     required this.showLogo,
+    required this.isDetailView,
+    required this.onBackTap,
     required this.onTitleTap,
   });
 
@@ -241,44 +249,71 @@ class _ProcessingHeaderBar extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        InkWell(
-          onTap: onTitleTap,
-          child: const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        Flexible(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Text(
-                'Order Processing Team',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w400,
-                  color: Color(0xFF6BA3D6),
-                  height: 1.15,
+              if (isDetailView) ...[
+                IconButton(
+                  onPressed: onBackTap,
+                  tooltip: 'Back to Orders',
+                  icon: const Icon(
+                    Icons.arrow_back_rounded,
+                    color: AppColors.textPrimary,
+                  ),
                 ),
-              ),
-              SizedBox(height: 2),
-              Text(
-                'Orders',
-                style: TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary,
-                  height: 1.15,
+                const SizedBox(width: 4),
+              ],
+              Flexible(
+                child: InkWell(
+                  onTap: onTitleTap,
+                  child: const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Order Processing Team',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w400,
+                          color: Color(0xFF6BA3D6),
+                          height: 1.15,
+                        ),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        'Orders',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textPrimary,
+                          height: 1.15,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
           ),
         ),
         if (showLogo)
-          Image.asset(
-            'assets/images/logo.png',
-            height: 48,
-            fit: BoxFit.contain,
-            errorBuilder: (_, __, ___) => const Text(
-              'Steel suvidha',
-              style: TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.w700,
-                color: AppColors.textPrimary,
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: Image.asset(
+              'assets/images/logo.png',
+              height: 48,
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => const Text(
+                'Steel suvidha',
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textPrimary,
+                ),
               ),
             ),
           ),
@@ -385,6 +420,8 @@ class _OrdersQueueGridView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final orders = provider.pagedOrders;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isCompactGrid = isMobile || screenWidth < 960;
 
     return Column(
       children: [
@@ -412,7 +449,7 @@ class _OrdersQueueGridView extends StatelessWidget {
             ),
             const SizedBox(width: 14),
             SizedBox(
-              width: isMobile ? 160 : 275,
+              width: isMobile ? 150 : 275,
               height: 36,
               child: TextField(
                 onChanged: provider.setSearchQuery,
@@ -485,10 +522,10 @@ class _OrdersQueueGridView extends StatelessWidget {
             physics: const NeverScrollableScrollPhysics(),
             itemCount: orders.length,
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: isMobile ? 1 : 3,
+              crossAxisCount: isMobile ? 1 : (isCompactGrid ? 2 : 3),
               crossAxisSpacing: 16,
               mainAxisSpacing: 16,
-              childAspectRatio: isMobile ? 2.15 : 1.72,
+              mainAxisExtent: isMobile ? 172 : 168,
             ),
             itemBuilder: (context, idx) => _ProcessingOrderCard(
               order: orders[idx],
@@ -529,7 +566,7 @@ class _ProcessingOrderCard extends StatelessWidget {
 
     return Container(
       decoration: _processingCardDecoration(),
-      padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -538,21 +575,27 @@ class _ProcessingOrderCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                order.orderCode,
-                style: const TextStyle(
-                  fontSize: 16.5,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary,
+              Expanded(
+                child: Text(
+                  order.orderCode,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                    height: 1.2,
+                  ),
                 ),
               ),
+              const SizedBox(width: 8),
               Column(
-                crossAxisAlignment: CrossAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 3,
+                      horizontal: 10,
+                      vertical: 2.5,
                     ),
                     decoration: BoxDecoration(
                       color: badge.$1,
@@ -560,20 +603,26 @@ class _ProcessingOrderCard extends StatelessWidget {
                     ),
                     child: Text(
                       order.status,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 10,
                         fontWeight: FontWeight.w600,
                         color: badge.$2,
+                        height: 1.15,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 2),
                   Text(
                     order.timeAgo,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 9.5,
                       fontWeight: FontWeight.w700,
                       color: AppColors.textPrimary,
+                      height: 1.15,
                     ),
                   ),
                 ],
@@ -582,6 +631,7 @@ class _ProcessingOrderCard extends StatelessWidget {
           ),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Text(
                 order.customerName,
@@ -590,7 +640,7 @@ class _ProcessingOrderCard extends StatelessWidget {
                 style: const TextStyle(
                   fontSize: 12,
                   color: AppColors.textPrimary,
-                  height: 1.3,
+                  height: 1.25,
                 ),
               ),
               Text(
@@ -600,7 +650,7 @@ class _ProcessingOrderCard extends StatelessWidget {
                 style: const TextStyle(
                   fontSize: 12,
                   color: AppColors.textPrimary,
-                  height: 1.3,
+                  height: 1.25,
                 ),
               ),
               Text(
@@ -610,26 +660,29 @@ class _ProcessingOrderCard extends StatelessWidget {
                 style: const TextStyle(
                   fontSize: 12,
                   color: AppColors.textPrimary,
-                  height: 1.3,
+                  height: 1.25,
                 ),
               ),
             ],
           ),
           SizedBox(
             width: double.infinity,
-            height: 36,
+            height: 34,
             child: ElevatedButton(
               onPressed: onViewDetails,
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF3B82F6),
                 foregroundColor: Colors.white,
                 elevation: 2,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(8),
                 ),
               ),
               child: const Text(
                 'View Details',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
               ),
             ),
@@ -694,13 +747,14 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
       orderCode: widget.order.orderCode,
       weights: _weightControllers.map((c) => c.text).toList(),
       notes: _notesControllers.map((c) => c.text).toList(),
+      sourceLines: widget.order.weightLines,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
           ok
-              ? 'Measured weights saved for ${widget.order.orderCode}.'
+              ? 'Processed Weight submitted & sent to Sales Team for ${widget.order.orderCode}.'
               : (widget.provider.errorMessage ??
                   'Failed to save measured weights.'),
         ),
@@ -718,7 +772,7 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
           alignment: Alignment.centerRight,
           child: Container(
             width: widget.isMobile ? double.infinity : 470,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
             decoration: _processingCardDecoration(),
             child: Row(
               children: [
@@ -738,6 +792,8 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
                       ),
                       Text(
                         widget.order.orderCode.replaceFirst('Order ', ''),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.w700,
@@ -745,15 +801,36 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
                           height: 1.15,
                         ),
                       ),
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFDBEAFE),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          widget.order.status,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF1D4ED8),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
                 Container(
                   width: 1,
-                  height: 52,
+                  height: 58,
                   color: const Color(0xFFCBD5E1),
                 ),
-                const SizedBox(width: 24),
+                const SizedBox(width: 18),
                 Expanded(
                   flex: 55,
                   child: Column(
@@ -761,6 +838,8 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
                     children: [
                       Text(
                         widget.order.customerName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w600,
@@ -770,6 +849,8 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
                       const SizedBox(height: 2),
                       Text(
                         widget.order.companyName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w600,
@@ -779,6 +860,8 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
                       const SizedBox(height: 2),
                       Text(
                         widget.order.itemsSummary,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w600,
@@ -796,7 +879,7 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
         Container(
           width: double.infinity,
           constraints: BoxConstraints(minHeight: tableMinHeight),
-          padding: const EdgeInsets.fromLTRB(26, 20, 26, 20),
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
           decoration: _processingCardDecoration(),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -877,6 +960,8 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
                         flex: 18,
                         child: Text(
                           widget.order.weightLines[i].estimatedLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                             fontSize: 12,
@@ -893,7 +978,10 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
                             height: 28,
                             child: TextField(
                               controller: _weightControllers[i],
-                              keyboardType: TextInputType.number,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
                               style: const TextStyle(fontSize: 11.5),
                               decoration: InputDecoration(
                                 isDense: true,
@@ -974,7 +1062,8 @@ class _OrderWeightDetailsViewState extends State<_OrderWeightDetailsView> {
           width: 245,
           height: 38,
           child: ElevatedButton(
-            onPressed: widget.provider.isSubmittingWeights ? null : _onSubmitWeights,
+            onPressed:
+                widget.provider.isSubmittingWeights ? null : _onSubmitWeights,
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF3B82F6),
               foregroundColor: Colors.white,

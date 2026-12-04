@@ -43,13 +43,18 @@ class ProcessingDashboardProvider extends ChangeNotifier {
         ProcessingOrderStatus.pending =>
           item.status.toLowerCase() == 'pending',
         ProcessingOrderStatus.inProgress =>
-          item.status.toLowerCase() == 'in progress',
+          item.status.toLowerCase() != 'pending',
       };
       final matchesQuery = q.isEmpty ||
           item.orderCode.toLowerCase().contains(q) ||
           item.customerName.toLowerCase().contains(q) ||
           item.companyName.toLowerCase().contains(q) ||
-          item.itemsSummary.toLowerCase().contains(q);
+          item.itemsSummary.toLowerCase().contains(q) ||
+          item.weightLines.any(
+            (l) =>
+                l.productNameAndCategory.toLowerCase().contains(q) ||
+                l.notes.toLowerCase().contains(q),
+          );
       return matchesStatus && matchesQuery;
     }).toList();
   }
@@ -150,7 +155,15 @@ class ProcessingDashboardProvider extends ChangeNotifier {
     required String orderCode,
     required List<String> weights,
     required List<String> notes,
+    List<ProcessingWeightLine> sourceLines = const [],
   }) async {
+    final hasAnyWeight = weights.any((w) => w.trim().isNotEmpty);
+    if (!hasAnyWeight) {
+      _errorMessage = 'Please enter at least one measured weight in Kg.';
+      notifyListeners();
+      return false;
+    }
+
     _isSubmittingWeights = true;
     _errorMessage = null;
     notifyListeners();
@@ -159,12 +172,26 @@ class ProcessingDashboardProvider extends ChangeNotifier {
       final cleanWeights = weights.map((w) => w.trim()).toList();
       final cleanNotes = notes.map((n) => n.trim()).toList();
 
+      final detailedLines = List.generate(cleanWeights.length, (idx) {
+        final line = idx < sourceLines.length ? sourceLines[idx] : null;
+        return {
+          'lineIndex': idx,
+          'productNameAndCategory':
+              line?.productNameAndCategory ?? 'Item ${idx + 1}',
+          'estimatedLabel': line?.estimatedLabel ?? '',
+          'exactWeightKg': cleanWeights[idx],
+          'notes': idx < cleanNotes.length ? cleanNotes[idx] : '',
+        };
+      });
+
       final res = await ErpApiClient.instance.post(
         '/api/processing/orders/$orderId/weights',
         {
           'orderCode': orderCode.trim(),
+          'statusTag': 'Processed Weight',
           'weights': cleanWeights,
           'notes': cleanNotes,
+          'lines': detailedLines,
         },
       );
 

@@ -1,7 +1,9 @@
 enum SalesOrderStatus {
   inProcessing('In Processing', 0xFF93A5FD, 0xFF1E3A8A),
+  processedWeight('Processed Weight', 0xFFDDD6FE, 0xFF4C1D95),
   estimateShared('Estimate Sent', 0xFF86EFAC, 0xFF166534),
-  readyForBilling('Ready for Billing', 0xFFFDE68A, 0xFF92400E);
+  readyForBilling('Ready for Billing', 0xFFFDE68A, 0xFF92400E),
+  paid('Paid', 0xFFBBF7D0, 0xFF166534);
 
   final String label;
   final int bgColorValue;
@@ -12,6 +14,39 @@ enum SalesOrderStatus {
     this.bgColorValue,
     this.textColorValue,
   );
+}
+
+class ProcessingMeasuredWeight {
+  final String productNameAndCategory;
+  final String estimatedLabel;
+  final String exactWeightKg;
+  final String notes;
+
+  const ProcessingMeasuredWeight({
+    required this.productNameAndCategory,
+    required this.estimatedLabel,
+    required this.exactWeightKg,
+    required this.notes,
+  });
+
+  factory ProcessingMeasuredWeight.fromJson(Map<String, dynamic> json) {
+    return ProcessingMeasuredWeight(
+      productNameAndCategory: (json['productNameAndCategory'] ??
+              json['product_name_and_category'] ??
+              '')
+          .toString()
+          .trim(),
+      estimatedLabel:
+          (json['estimatedLabel'] ?? json['estimated_label'] ?? '')
+              .toString()
+              .trim(),
+      exactWeightKg:
+          (json['exactWeightKg'] ?? json['exact_weight_kg'] ?? '')
+              .toString()
+              .trim(),
+      notes: (json['notes'] ?? '').toString().trim(),
+    );
+  }
 }
 
 class SalesOrderItem {
@@ -69,7 +104,10 @@ class SalesOrderRecord {
   final String itemsSummary;
   final String orderDate;
   final String statusLabel;
+  final String paymentMode;
+  final double paidAmount;
   final List<SalesOrderItem> lineItems;
+  final List<ProcessingMeasuredWeight> measuredWeights;
   final int subTotalOverride;
   final int gstAmount;
   final int totalAmountOverride;
@@ -88,7 +126,10 @@ class SalesOrderRecord {
     required this.itemsSummary,
     required this.orderDate,
     required this.statusLabel,
+    this.paymentMode = '',
+    this.paidAmount = 0.0,
     required this.lineItems,
+    this.measuredWeights = const [],
     this.subTotalOverride = 0,
     required this.gstAmount,
     this.totalAmountOverride = 0,
@@ -108,18 +149,48 @@ class SalesOrderRecord {
     return subTotal + gstAmount;
   }
 
+  double get totalMeasuredWeightKg {
+    double sum = 0.0;
+    for (final w in measuredWeights) {
+      final clean = w.exactWeightKg.replaceAll(RegExp(r'[^0-9.]'), '');
+      final parsed = double.tryParse(clean);
+      if (parsed != null && parsed > 0) {
+        sum += parsed;
+      }
+    }
+    return sum;
+  }
+
+  bool get isProcessedWeight =>
+      statusLabel.toLowerCase().contains('processed weight') ||
+      measuredWeights.isNotEmpty;
+
   factory SalesOrderRecord.fromJson(Map<String, dynamic> json) {
-    final rawLines = (json['lineItems'] ?? json['items']) as List<dynamic>? ??
-        const [];
+    final rawLines =
+        (json['lineItems'] ?? json['items']) as List<dynamic>? ?? const [];
     final parsedLines = rawLines
         .whereType()
         .map((m) => SalesOrderItem.fromJson(Map<String, dynamic>.from(m)))
         .toList();
 
-    final subNum = num.tryParse('${json['subTotal'] ?? json['sub_total'] ?? 0}') ?? 0;
-    final gstNum = num.tryParse('${json['gstAmount'] ?? json['gst_amount'] ?? 0}') ?? 0;
+    final rawWeights =
+        (json['measuredWeights'] ?? json['measured_weights']) as List<dynamic>? ??
+            const [];
+    final parsedWeights = rawWeights
+        .whereType()
+        .map(
+          (m) => ProcessingMeasuredWeight.fromJson(Map<String, dynamic>.from(m)),
+        )
+        .toList();
+
+    final subNum =
+        num.tryParse('${json['subTotal'] ?? json['sub_total'] ?? 0}') ?? 0;
+    final gstNum =
+        num.tryParse('${json['gstAmount'] ?? json['gst_amount'] ?? 0}') ?? 0;
     final totNum =
         num.tryParse('${json['totalAmount'] ?? json['total_amount'] ?? 0}') ?? 0;
+    final paidNum =
+        num.tryParse('${json['paidAmount'] ?? json['paid_amount'] ?? 0}') ?? 0;
 
     final rawDate =
         (json['orderDate'] ?? json['order_date'] ?? '').toString().trim();
@@ -138,14 +209,17 @@ class SalesOrderRecord {
 
     return SalesOrderRecord(
       id: '${json['id'] ?? ''}',
-      orderCode: (json['orderCode'] ?? json['order_code'] ?? '').toString().trim(),
+      orderCode:
+          (json['orderCode'] ?? json['order_code'] ?? '').toString().trim(),
       customerName: customerName,
       contactPerson: contactPerson,
       phone: (json['phone'] ?? '').toString().trim(),
       gstin: (json['gstin'] ?? '').toString().trim(),
-      storeName: (json['storeName'] ?? json['store_name'] ?? '').toString().trim(),
-      storeContact:
-          (json['storeContact'] ?? json['store_contact'] ?? '').toString().trim(),
+      storeName:
+          (json['storeName'] ?? json['store_name'] ?? '').toString().trim(),
+      storeContact: (json['storeContact'] ?? json['store_contact'] ?? '')
+          .toString()
+          .trim(),
       storePhone:
           (json['storePhone'] ?? json['store_phone'] ?? '').toString().trim(),
       storeGstin:
@@ -154,10 +228,15 @@ class SalesOrderRecord {
           ? summary
           : parsedLines.map((e) => '${e.name} (${e.qty})').join(', '),
       orderDate: cleanDate,
-      statusLabel: (json['statusLabel'] ?? json['status_label'] ?? 'Estimate Sent')
-          .toString()
-          .trim(),
+      statusLabel:
+          (json['statusLabel'] ?? json['status_label'] ?? 'Estimate Sent')
+              .toString()
+              .trim(),
+      paymentMode:
+          (json['paymentMode'] ?? json['payment_mode'] ?? '').toString().trim(),
+      paidAmount: paidNum.toDouble(),
       lineItems: parsedLines,
+      measuredWeights: parsedWeights,
       subTotalOverride: subNum.round(),
       gstAmount: gstNum.round(),
       totalAmountOverride: totNum.round(),
@@ -168,6 +247,9 @@ class SalesOrderRecord {
     String? statusLabel,
     String? customerName,
     String? itemsSummary,
+    String? paymentMode,
+    double? paidAmount,
+    List<ProcessingMeasuredWeight>? measuredWeights,
   }) {
     return SalesOrderRecord(
       id: id,
@@ -183,7 +265,10 @@ class SalesOrderRecord {
       itemsSummary: itemsSummary ?? this.itemsSummary,
       orderDate: orderDate,
       statusLabel: statusLabel ?? this.statusLabel,
+      paymentMode: paymentMode ?? this.paymentMode,
+      paidAmount: paidAmount ?? this.paidAmount,
       lineItems: lineItems,
+      measuredWeights: measuredWeights ?? this.measuredWeights,
       subTotalOverride: subTotalOverride,
       gstAmount: gstAmount,
       totalAmountOverride: totalAmountOverride,
@@ -212,7 +297,9 @@ class SalesCustomerRecord {
       companyName:
           (json['companyName'] ?? json['company_name'] ?? '').toString().trim(),
       contactPerson:
-          (json['contactPerson'] ?? json['contact_person'] ?? '').toString().trim(),
+          (json['contactPerson'] ?? json['contact_person'] ?? '')
+              .toString()
+              .trim(),
       phone: (json['phone'] ?? '').toString().trim(),
       gstin: (json['gstin'] ?? '').toString().trim(),
     );

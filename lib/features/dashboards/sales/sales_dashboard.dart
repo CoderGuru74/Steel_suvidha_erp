@@ -123,7 +123,7 @@ class _SalesDashboardScaffoldState extends State<_SalesDashboardScaffold> {
       case SalesPanelPage.customersDashboard:
         return 'Customers dashboard';
       case SalesPanelPage.orderInvoice:
-        return 'Order Invoice';
+        return 'Order Invoice & Full Bill';
       case SalesPanelPage.orderDetails:
         return 'Order Details';
     }
@@ -234,7 +234,6 @@ class _SalesDashboardScaffoldState extends State<_SalesDashboardScaffold> {
                     ),
                   ],
                 ),
-
                 if (provider.isLoading)
                   const Positioned(
                     top: 0,
@@ -242,7 +241,6 @@ class _SalesDashboardScaffoldState extends State<_SalesDashboardScaffold> {
                     right: 0,
                     child: LinearProgressIndicator(minHeight: 2.5),
                   ),
-
                 if (!provider.isSidebarOpen)
                   Positioned(
                     top: 14,
@@ -271,7 +269,6 @@ class _SalesDashboardScaffoldState extends State<_SalesDashboardScaffold> {
                       ),
                     ),
                   ),
-
                 if (provider.isSidebarOpen && isMobile)
                   Positioned.fill(
                     child: GestureDetector(
@@ -1519,7 +1516,7 @@ class _InventoryManagementViewState extends State<_InventoryManagementView> {
 }
 
 /// ---------------------------------------------------------------------------
-/// 4. ORDER INVOICE
+/// 4. ORDER INVOICE, PAYMENT COLLECTION & FULL BILL
 /// ---------------------------------------------------------------------------
 class _OrderInvoiceView extends StatelessWidget {
   final SalesDashboardProvider provider;
@@ -1533,6 +1530,164 @@ class _OrderInvoiceView extends StatelessWidget {
     required this.isMobile,
     required this.viewportHeight,
   });
+
+  Future<void> _openCollectPaymentDialog(
+    BuildContext context,
+    SalesOrderRecord order,
+  ) async {
+    String selectedMode =
+        order.paymentMode.isNotEmpty ? order.paymentMode : 'Cash';
+    final amountCtrl = TextEditingController(
+      text: order.paidAmount > 0
+          ? order.paidAmount.toStringAsFixed(0)
+          : order.totalAmount.toString(),
+    );
+    final refCtrl = TextEditingController();
+
+    const modes = ['Cash', 'UPI', 'Bank Transfer', 'Card', 'Credit'];
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text(
+            'Collect Payment • ${order.orderCode}',
+            style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Bill Total: ₹ ${order.totalAmount}',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF2B88C6),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Payment Mode',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final mode in modes)
+                      ChoiceChip(
+                        label: Text(mode, style: const TextStyle(fontSize: 11.5)),
+                        selected: selectedMode == mode,
+                        onSelected: (_) =>
+                            setModalState(() => selectedMode = mode),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: amountCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Amount Collected (₹)',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: refCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'UPI / Transaction / Cheque Ref (Optional)',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF15803D),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () async {
+                final amt = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
+                Navigator.pop(ctx);
+                final ok = await provider.collectPaymentForSelectedOrder(
+                  paymentMode: selectedMode,
+                  amount: amt,
+                  paymentRef: refCtrl.text,
+                );
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      ok
+                          ? 'Payment ($selectedMode) recorded for ${order.orderCode}.'
+                          : (provider.errorMessage ??
+                              'Could not record payment.'),
+                    ),
+                  ),
+                );
+              },
+              child: const Text('Confirm & Generate Bill'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showFullBillModal(
+    BuildContext context,
+    SalesOrderRecord order,
+    String storeTitle,
+  ) async {
+    final billText = provider.buildFullBillText(order, storeTitle);
+    await provider.copyBillToClipboard(billText);
+    if (!context.mounted) return;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Full Bill • ${order.orderCode}',
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+            ),
+            const Chip(label: Text('COPIED', style: TextStyle(fontSize: 10.5))),
+          ],
+        ),
+        content: SizedBox(
+          width: 520,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              billText,
+              style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1556,21 +1711,42 @@ class _OrderInvoiceView extends StatelessWidget {
 
     final leftActionColumn = Column(
       children: [
-        const SizedBox(height: 120),
+        const SizedBox(height: 60),
+        SizedBox(
+          width: isMobile ? double.infinity : 250,
+          height: 40,
+          child: ElevatedButton.icon(
+            onPressed: provider.isLoading
+                ? null
+                : () => _openCollectPaymentDialog(context, order),
+            icon: const Icon(Icons.payments_outlined, size: 17),
+            label: const Text(
+              'Collect Payment',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF15803D),
+              foregroundColor: Colors.white,
+              elevation: 3,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
         SizedBox(
           width: isMobile ? double.infinity : 250,
           height: 40,
           child: OutlinedButton.icon(
-            onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Sent ${order.orderCode} to printer.')),
-            ),
+            onPressed: () => _showFullBillModal(context, order, storeTitle),
             icon: const Icon(
-              Icons.print_outlined,
+              Icons.receipt_long_outlined,
               size: 16,
               color: Color(0xFF2B88C6),
             ),
             label: const Text(
-              'Print Invoice',
+              'Generate Full Bill',
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600,
@@ -1591,12 +1767,10 @@ class _OrderInvoiceView extends StatelessWidget {
           width: isMobile ? double.infinity : 250,
           height: 40,
           child: ElevatedButton.icon(
-            onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Shared ${order.orderCode} invoice.')),
-            ),
+            onPressed: () => _showFullBillModal(context, order, storeTitle),
             icon: const Icon(Icons.ios_share_rounded, size: 16),
             label: const Text(
-              'Share',
+              'Share / Print Bill',
               style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
             ),
             style: ElevatedButton.styleFrom(
@@ -1650,7 +1824,7 @@ class _OrderInvoiceView extends StatelessWidget {
     final rightInvoiceSheet = Container(
       width: double.infinity,
       constraints: BoxConstraints(
-        minHeight: (viewportHeight - 105).clamp(440.0, 680.0),
+        minHeight: (viewportHeight - 105).clamp(440.0, 760.0),
       ),
       padding: const EdgeInsets.fromLTRB(26, 22, 26, 22),
       decoration: BoxDecoration(
@@ -1724,17 +1898,45 @@ class _OrderInvoiceView extends StatelessWidget {
                         ),
                     ],
                   ),
-                  Image.asset(
-                    'assets/images/logo.png',
-                    height: 46,
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) => Text(
-                      storeTitle,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Image.asset(
+                        'assets/images/logo.png',
+                        height: 42,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, __, ___) => Text(
+                          storeTitle,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: order.isProcessedWeight
+                              ? const Color(0xFFDDD6FE)
+                              : const Color(0xFFDBEAFE),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          order.statusLabel,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: order.isProcessedWeight
+                                ? const Color(0xFF4C1D95)
+                                : const Color(0xFF1D4ED8),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -1757,7 +1959,7 @@ class _OrderInvoiceView extends StatelessWidget {
                 ),
               ),
               Text(
-                order.contactPerson,
+                '${order.orderCode}  •  ${order.contactPerson}',
                 style: const TextStyle(
                   fontSize: 12.5,
                   color: AppColors.textPrimary,
@@ -1777,7 +1979,19 @@ class _OrderInvoiceView extends StatelessWidget {
                   color: AppColors.textPrimary,
                 ),
               ),
-              const SizedBox(height: 16),
+              if (order.paymentMode.isNotEmpty || order.paidAmount > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    'Payment : ${order.paymentMode.isNotEmpty ? order.paymentMode : "Recorded"}  |  Paid : ₹ ${order.paidAmount.toStringAsFixed(0)}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF15803D),
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 14),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 color: const Color(0xFF2B88C6),
@@ -1889,6 +2103,40 @@ class _OrderInvoiceView extends StatelessWidget {
                 ),
                 const Divider(height: 1, color: Color(0xFFE2E8F0)),
               ],
+              if (order.measuredWeights.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF5F3FF),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFC4B5FD)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Measured Weights (${order.totalMeasuredWeightKg.toStringAsFixed(2)} Kg Total)',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF4C1D95),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      for (final w in order.measuredWeights)
+                        Text(
+                          '• ${w.productNameAndCategory}: ${w.exactWeightKg} Kg${w.notes.isNotEmpty ? " (${w.notes})" : ""}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               Align(
                 alignment: Alignment.centerRight,
@@ -1981,7 +2229,7 @@ class _OrderInvoiceView extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  'The weights shown on this invoice are standard company estimates.\nActual weights may vary upon final measurement.',
+                  'Processed weights from the Order Processing team are reflected above for final billing.',
                   style: TextStyle(
                     fontSize: 10,
                     color: AppColors.textPrimary,
@@ -2159,6 +2407,12 @@ class _BlueAccentOrderCard extends StatelessWidget {
 
   (Color bg, Color fg) _badgeColors(String status) {
     final lower = status.toLowerCase();
+    if (lower.contains('processed weight')) {
+      return (const Color(0xFFDDD6FE), const Color(0xFF4C1D95));
+    }
+    if (lower.contains('paid')) {
+      return (const Color(0xFFBBF7D0), const Color(0xFF166534));
+    }
     if (lower.contains('estimate')) {
       return (const Color(0xFF86EFAC), const Color(0xFF166534));
     }
