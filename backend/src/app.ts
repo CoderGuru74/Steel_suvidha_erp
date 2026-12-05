@@ -719,6 +719,72 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
   }
 });
 
+app.post('/api/auth/bootstrap-superadmin', async (req: Request, res: Response) => {
+  const client = await pool.connect();
+  try {
+    const requiredSecret = String(process.env.SUPERADMIN_BOOTSTRAP_SECRET || '').trim();
+    const providedSecret = String(
+      req.headers['x-bootstrap-secret'] || req.body?.bootstrapSecret || ''
+    ).trim();
+
+    if (!requiredSecret || providedSecret !== requiredSecret) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    const targetEmail = String(
+      req.body?.email || process.env.SUPERADMIN_EMAIL || ''
+    )
+      .trim()
+      .toLowerCase();
+    const fullName =
+      String(req.body?.fullName || 'Steel Suvidha').trim() || 'Steel Suvidha';
+    const password = String(
+      req.body?.password || process.env.SUPERADMIN_PASSWORD || ''
+    ).trim();
+
+    if (!targetEmail || !password) {
+      res.status(400).json({ error: 'Email and password are required' });
+      return;
+    }
+
+    await client.query('BEGIN');
+
+    // Enforce single SuperAdmin in database
+    await client.query(
+      `UPDATE users SET role = 'Admin' WHERE LOWER(role) = 'superadmin' AND LOWER(email) <> $1`,
+      [targetEmail]
+    );
+
+    const updated = await client.query(
+      `UPDATE users
+       SET full_name = $1,
+           password_hash = $2,
+           role = 'SuperAdmin',
+           store_name = 'Steel Suvidha',
+           is_active = TRUE
+       WHERE LOWER(email) = $3
+       RETURNING *`,
+      [fullName, password, targetEmail]
+    );
+
+    if (updated.rows.length === 0) {
+      await client.query('ROLLBACK');
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    await client.query('COMMIT');
+    res.json({ ok: true, user: mapUserRow(updated.rows[0]) });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('Bootstrap superadmin error:', err);
+    res.status(500).json({ error: 'Failed to promote SuperAdmin' });
+  } finally {
+    client.release();
+  }
+});
+
 app.post('/api/auth/store-setup', async (req: Request, res: Response) => {
   const client = await pool.connect();
   try {
