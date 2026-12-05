@@ -196,6 +196,10 @@ export async function ensureSchema(): Promise<void> {
         role_pin TEXT DEFAULT '1234'
       );
 
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_single_superadmin_user
+      ON users (role)
+      WHERE LOWER(role) = 'superadmin';
+
       CREATE TABLE IF NOT EXISTS stores (
         id SERIAL PRIMARY KEY,
         owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -358,6 +362,7 @@ export async function ensureSchema(): Promise<void> {
       CREATE TABLE IF NOT EXISTS subscriptions (
         id SERIAL PRIMARY KEY,
         user_id INTEGER UNIQUE DEFAULT 1,
+        store_id INTEGER REFERENCES stores(id) ON DELETE CASCADE,
         plan_code TEXT NOT NULL DEFAULT 'none',
         plan_name TEXT NOT NULL DEFAULT 'No Active Plan',
         badge TEXT NOT NULL DEFAULT 'NOT PURCHASED',
@@ -378,6 +383,8 @@ export async function ensureSchema(): Promise<void> {
         queued_expires_at TIMESTAMP,
         updated_at TIMESTAMP DEFAULT NOW()
       );
+
+      ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS store_id INTEGER REFERENCES stores(id) ON DELETE CASCADE;
 
       CREATE TABLE IF NOT EXISTS subscription_invoices (
         id SERIAL PRIMARY KEY,
@@ -650,6 +657,7 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
     const cleanPhone = phone ? String(phone).trim() : '';
     const cleanPass = String(password || '').trim();
     const rawRole = String(role || 'Admin').trim();
+    // Nobody can self-register as SuperAdmin; any superadmin request becomes Admin.
     const cleanRole =
       rawRole.toLowerCase().replace(/[\s_-]+/g, '') === 'superadmin' || !rawRole
         ? 'Admin'
@@ -2468,6 +2476,105 @@ app.get('/api/admin/overview', async (_req: Request, res: Response) => {
   } catch (err) {
     console.error('Admin overview error:', err);
     res.status(500).json({ error: 'Failed to load admin overview' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 5B. SUPERADMIN ENDPOINTS (/api/superadmin)
+// ---------------------------------------------------------------------------
+async function querySuperAdminStores() {
+  const result = await pool.query(`
+    SELECT
+      s.id,
+      s.store_name,
+      s.gstin,
+      s.contact_phone,
+      s.address,
+      s.updated_at,
+      sub.plan_code,
+      sub.plan_name,
+      sub.badge,
+      sub.monthly_price_inr,
+      sub.starts_at,
+      sub.expires_at,
+      CASE
+        WHEN sub.id IS NOT NULL
+         AND COALESCE(sub.plan_code, 'none') <> 'none'
+         AND UPPER(COALESCE(sub.badge, '')) = 'ACTIVE'
+         AND (sub.expires_at IS NULL OR sub.expires_at > NOW())
+        THEN TRUE
+        ELSE FALSE
+      END AS is_plan_active
+    FROM stores s
+    LEFT JOIN LATERAL (
+      SELECT *
+      FROM subscriptions sub
+      WHERE (sub.store_id IS NOT NULL AND sub.store_id = s.id)
+         OR sub.store_id IS NULL
+      ORDER BY CASE WHEN sub.store_id = s.id THEN 0 ELSE 1 END, sub.id DESC
+      LIMIT 1
+    ) sub ON TRUE
+    ORDER BY s.id DESC
+  `);
+
+  return result.rows.map((r) => {
+    const hasPlan =
+      Boolean(r.plan_code) && String(r.plan_code).toLowerCase() !== 'none';
+    const isActive = Boolean(r.is_plan_active);
+    return {
+      id: String(r.id),
+      storeName: String(r.store_name || 'Steel Suvidha'),
+      gstin: r.gstin ? String(r.gstin) : '',
+      contactPhone: r.contact_phone ? String(r.contact_phone) : '',
+      address: r.address ? String(r.address) : '',
+      planCode: r.plan_code ? String(r.plan_code) : 'none',
+      planName: r.plan_name
+        ? String(r.plan_name)
+        : hasPlan
+        ? String(r.plan_code)
+        : 'No Plan Purchased',
+      hasPurchasedPlan: hasPlan,
+      isPlanActive: isActive,
+      statusLabel: isActive
+        ? 'Active'
+        : hasPlan
+        ? 'Inactive / Expired'
+        : 'No Plan',
+      monthlyPriceInr: Number(r.monthly_price_inr || 0),
+      startsAt: r.starts_at ? String(r.starts_at) : null,
+      expiresAt: r.expires_at ? String(r.expires_at) : null,
+    };
+  });
+}
+
+app.get('/api/superadmin/stores', async (_req: Request, res: Response) => {
+  try {
+    const stores = await querySuperAdminStores();
+    res.json({ stores });
+  } catch (err) {
+    console.error('GET /api/superadmin/stores error:', err);
+    res.status(500).json({ error: 'Failed to load stores and subscriptions' });
+  }
+});
+
+app.get('/api/superadmin/overview', async (_req: Request, res: Response) => {
+  try {
+    const [usersRes, stores] = await Promise.all([
+      pool.query(
+        `SELECT id, full_name, email, phone, role, store_name, role_pin, is_active, created_at
+         FROM users
+         ORDER BY id DESC`
+      ),
+      querySuperAdminStores(),
+    ]);
+
+    res.json({
+      users: usersRes.rows.map(mapUserRow),
+      stores,
+    });
+  } catch (err) {
+    console.error('GET /api/superadmin/overview error:', err);
+    res.status(500).json({ error: 'Failed to load superadmin overview' });
   }
 });
 
