@@ -1,7 +1,6 @@
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import { Pool } from 'pg';
-import nodemailer from 'nodemailer';
 
 const app = express();
 
@@ -58,42 +57,48 @@ function generateSixDigitOtp(): string {
 }
 
 async function sendOtpEmail(toEmail: string, otp: string): Promise<void> {
-  const smtpUser = (process.env.SMTP_USER || '').trim();
-  const smtpPass = (process.env.SMTP_PASS || '').replace(/\s+/g, '').trim();
+  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  const fromEmail = (
+    process.env.OTP_FROM_EMAIL || 'onboarding@resend.dev'
+  ).trim();
 
-  if (!smtpUser || !smtpPass) {
+  if (!apiKey) {
     console.warn(
-      `[OTP WARNING] SMTP_USER / SMTP_PASS not set in .env. OTP for ${toEmail} is: ${otp}`
+      `[OTP WARNING] RESEND_API_KEY not set in environment. OTP for ${toEmail} is: ${otp}`
     );
     throw new Error(
-      'Email service not configured on server (set SMTP_USER and SMTP_PASS in backend/.env)'
+      'Email service not configured on server (set RESEND_API_KEY in Render Environment)'
     );
   }
 
-  const transporter = nodemailer.createTransport({
-    service: 'gmail',
-    auth: {
-      user: smtpUser,
-      pass: smtpPass,
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
     },
+    body: JSON.stringify({
+      from: `Steel Suvidha ERP <${fromEmail}>`,
+      to: [toEmail],
+      subject: `${otp} is your Steel Suvidha verification code`,
+      text: `Your Steel Suvidha ERP One-Time Password (OTP) is ${otp}. It is valid for 10 minutes.`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px;">
+          <h2 style="color: #0f172a; margin-bottom: 8px;">Steel Suvidha Verification</h2>
+          <p style="color: #475569; font-size: 14px;">Use the One-Time Password below to complete your verification:</p>
+          <div style="margin: 20px 0; padding: 14px; background: #f1f5f9; border-radius: 8px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #1d4ed8;">
+            ${otp}
+          </div>
+          <p style="color: #64748b; font-size: 12px;">This code expires in 10 minutes. If you did not request this, please ignore this email.</p>
+        </div>
+      `,
+    }),
   });
 
-  await transporter.sendMail({
-    from: `"Steel Suvidha ERP" <${smtpUser}>`,
-    to: toEmail,
-    subject: `${otp} is your Steel Suvidha verification code`,
-    text: `Your Steel Suvidha ERP One-Time Password (OTP) is ${otp}. It is valid for 10 minutes.`,
-    html: `
-      <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px;">
-        <h2 style="color: #0f172a; margin-bottom: 8px;">Steel Suvidha Verification</h2>
-        <p style="color: #475569; font-size: 14px;">Use the One-Time Password below to complete your verification:</p>
-        <div style="margin: 20px 0; padding: 14px; background: #f1f5f9; border-radius: 8px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #1d4ed8;">
-          ${otp}
-        </div>
-        <p style="color: #64748b; font-size: 12px;">This code expires in 10 minutes. If you did not request this, please ignore this email.</p>
-      </div>
-    `,
-  });
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Resend API error (${response.status}): ${errText}`);
+  }
 }
 
 // ---------------------------------------------------------------------------

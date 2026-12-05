@@ -10,7 +10,7 @@ class ErpApiClient {
 
   static final ErpApiClient instance = ErpApiClient._();
 
-  static const String _defaultBaseUrl = 'http://127.0.0.1:4000';
+  static const String _defaultBaseUrl = 'https://steel-suvidha-erp.onrender.com';
   static const String _primaryTokenKey = 'auth_token';
   static const List<String> _tokenKeys = [
     'auth_token',
